@@ -70,6 +70,9 @@ def preprocess_patient(
     matching the existing helper's full-volume rather than cropped statistics.
     PET without an SUV sidecar uses raw intensities with a warning; configured
     intensity normalization still applies. Invalid existing sidecars raise errors.
+    
+    Saves study_{patient}_PET_SUV.nii.gz: PET with SUV values resampled to MRI
+    reference before intensity normalization, for quantitative analysis.
     """
     folder = Path(patient_folder).resolve()
     output = Path(output_folder).resolve()
@@ -108,6 +111,7 @@ def preprocess_patient(
     mri_source = sitk.ReadImage(str(mri_path))
     pet_source = sitk.ReadImage(str(pet_path))
     pet_suv = normalize_images.convert_pet_to_suv(_to_itk(pet_source), pet_path)
+    
     suv_source = sitk.GetImageFromArray(itk.GetArrayFromImage(pet_suv))
     suv_source.CopyInformation(pet_source)
     pet_source = suv_source
@@ -149,6 +153,12 @@ def preprocess_patient(
 
     final_mri = normalize_images.resample_to_size(cropped_mri, tuple(target_size))
     final_pet = normalize_images.resample_image_to_mri(cropped_pet, final_mri)
+    
+    # Save PET with SUV values resampled to MRI reference before normalization
+    pet_suv_name = pet_path.name.replace(".nii.gz", "_SUV.nii.gz")
+    _write(final_pet, output / pet_suv_name)
+
+    print(f"Saved PET SUV image for {patient}: {pet_suv_name}")
     normalized_mri = normalize_images.normalize_intensity(
         final_mri, mri, method=normalization
     )
@@ -223,7 +233,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=DATA_DIR / "converted_nii_images")
     parser.add_argument("--output-dir", type=Path, default=DATA_DIR / "preprocessed_images")
-    parser.add_argument("--spacing", type=float, nargs=3, default=(0.2, 0.2, 1.0))
+    parser.add_argument("--spacing", type=float, nargs=3, default=(0.195, 0.195, 1.0))
     parser.add_argument("--crop-size", type=int, nargs=3, default=(400, 400, 80)) #Default voxels selected after seeing the size of the resampled prostates
     parser.add_argument("--target-size", type=int, nargs=3, default=(128, 128, 128))
     parser.add_argument("--interpolator", choices=("spline", "linear"), default="spline",
