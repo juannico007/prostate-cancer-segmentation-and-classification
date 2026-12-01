@@ -81,7 +81,6 @@ def train_run(
         split_seed=hyperparams.get("split_seed", 42),
         scheduler_config=hyperparams["scheduler"],
         loss_weights=hyperparams.get("loss_weights"),
-        class_weight_power=hyperparams["class_weight_power"],
         mixed_precision=hyperparams["mixed_precision"],
         gradient_accumulation_steps=hyperparams["gradient_accumulation_steps"],
         num_workers=hyperparams["num_workers"],
@@ -89,6 +88,7 @@ def train_run(
         binary_segmentation=hyperparams.get("binary_segmentation", False),
         data_augmentation=hyperparams.get("data_augmentation", True),
         exclude_low_score_only_patients=hyperparams["exclude_low_score_only_patients"],
+        use_pet_suv=hyperparams.get("use_pet_suv", False),
     )
 
     print(f"\n[4/5] Creating Pytorch dataloaders{fold_label}...")
@@ -181,11 +181,6 @@ def main():
         help="JSON config shared with Training/evaluate_model.py.",
     )
     parser.add_argument(
-        "--class-weight-power",
-        type=float,
-        help="Exponent for inverse-frequency class weights; set class_weight_power to null in config to disable.",
-    )
-    parser.add_argument(
         "--folds",
         type=int,
         nargs="+",
@@ -200,11 +195,7 @@ def main():
         path = Path(path)
         return (path if path.is_absolute() else REPO_ROOT / path).resolve()
 
-    class_weight_power = (
-        args.class_weight_power
-        if args.class_weight_power is not None
-        else hyperparams.get("class_weight_power", 2.0)
-    )
+
     grouped_normalization = hyperparams.get("grouped_normalization", True)
     if not isinstance(grouped_normalization, bool):
         raise ValueError("grouped_normalization must be a boolean in the config file.")
@@ -215,9 +206,7 @@ def main():
     if not isinstance(exclude_low_score_only_patients, bool):
         raise ValueError("exclude_low_score_only_patients must be a boolean in the config file.")
     hyperparams["exclude_low_score_only_patients"] = exclude_low_score_only_patients
-    if class_weight_power is not None and class_weight_power <= 0:
-        raise ValueError("class_weight_power must be greater than zero or null.")
-    hyperparams["class_weight_power"] = class_weight_power
+
     k_folds = get_k_folds(hyperparams)
     hyperparams["k_folds"] = k_folds
     if args.folds and k_folds is None:

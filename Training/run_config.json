@@ -1,5 +1,5 @@
 {
-  "experiment_dir": "results/New_segmentation/weighting_augmented_with_k_folds/all_class_segmentation_5_folds",
+  "experiment_dir": "results/New_segmentation/augmented_with_k_folds_suv/all_class_segmentation_5_folds_32_filters_4_blocks_no_attention_suv",
   "data_dir": "Data/preprocessed_images",
   "data_csv": "Data/data_with_new_lesions.csv",
   "input_shape": [
@@ -30,9 +30,9 @@
   "grouped_normalization": false,
   "data_augmentation": true,
   "binary_segmentation": false,
-  "exclude_low_score_only_patients": false,
-  "class_weight_power": 0.5,
-  "model_name": "all_class_segmentation_5_folds",
+  "exclude_low_score_only_patients": true,
+  "use_pet_suv": true,
+  "model_name": "all_class_segmentation_5_folds_32_filters_4_blocks_no_attention_suv",
   "model_version": "0.4",
   "split": "train",
   "num_examples": 5,
@@ -43,8 +43,8 @@
     "in_channels": 2,
     "n_blocks": 4,
     "normalization": "group4",
-    "out_channels": 6,
-    "start_filters": 16,
+    "out_channels": 5,
+    "start_filters": 32,
     "up_mode": "trilinear"
   }
-} 
+}
