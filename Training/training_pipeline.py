@@ -249,6 +249,7 @@ class ProstateDataset(Dataset):
         normalization_stats: Optional[Dict[str, Dict[str, float]]] = None,
         binary_segmentation: bool = False,
         exclude_low_score_only_patients: bool = False,
+        use_pet_suv: bool = False,
     ):
         self.nii_path = str(nii_path)
         self.records = records
@@ -256,6 +257,9 @@ class ProstateDataset(Dataset):
         if not isinstance(exclude_low_score_only_patients, bool):
             raise ValueError("exclude_low_score_only_patients must be a boolean.")
         self.exclude_low_score_only_patients = exclude_low_score_only_patients
+        if not isinstance(use_pet_suv, bool):
+            raise ValueError("use_pet_suv must be a boolean.")
+        self.use_pet_suv = use_pet_suv
         if normalization_stats is not None:
             validated_stats = {}
             for modality in ("mri", "pet"):
@@ -284,22 +288,24 @@ class ProstateDataset(Dataset):
         return len(self.records)
 
     @staticmethod
-    def _find_volume_paths(patient_path):
-        pet_image_paths = list(patient_path.rglob("*PET.nii.gz"))
+    def _find_volume_paths(patient_path, use_pet_suv: bool = False):
+        pet_pattern = "*PET_SUV.nii.gz" if use_pet_suv else "*PET.nii.gz"
+        pet_image_paths = list(patient_path.rglob(pet_pattern))
         mri_image_paths = list(patient_path.rglob("*MRI_T2.nii.gz"))
         return pet_image_paths, mri_image_paths
 
     def has_required_volumes(self, record):
         patient_path = Path(self.nii_path) / str(record.series_id)
-        pet_paths, mri_paths = self._find_volume_paths(patient_path)
+        pet_paths, mri_paths = self._find_volume_paths(patient_path, use_pet_suv=self.use_pet_suv)
         return len(pet_paths) == 1 and len(mri_paths) == 1
 
     def _get_volumes(self, patient_path):
-        pet_image_paths, mri_image_paths = self._find_volume_paths(patient_path)
+        pet_image_paths, mri_image_paths = self._find_volume_paths(patient_path, use_pet_suv=self.use_pet_suv)
+        pet_type = "PET_SUV" if self.use_pet_suv else "PET"
         if len(pet_image_paths) != 1 or len(mri_image_paths) != 1:
             raise FileNotFoundError(
-                f"Patient {patient_path.name} requires exactly one PET and one MRI_T2 volume; "
-                f"found {len(pet_image_paths)} PET and {len(mri_image_paths)} MRI_T2 files"
+                f"Patient {patient_path.name} requires exactly one {pet_type} and one MRI_T2 volume; "
+                f"found {len(pet_image_paths)} {pet_type} and {len(mri_image_paths)} MRI_T2 files"
             )
         pet_image_path = pet_image_paths[0]
         mri_image_path = mri_image_paths[0]
@@ -492,11 +498,11 @@ class TrainingPipeline:
         mixed_precision: bool = True,
         gradient_accumulation_steps: int = 1,
         num_workers: int = 2,
-        class_weight_power: Optional[float] = 2.0,
         grouped_normalization: bool = True,
         binary_segmentation: bool = False,
         data_augmentation: bool = True,
         exclude_low_score_only_patients: bool = False,
+        use_pet_suv: bool = False,
         ):
         """
         Initialize training pipeline.
@@ -549,6 +555,9 @@ class TrainingPipeline:
         if not isinstance(data_augmentation, bool):
             raise ValueError("data_augmentation must be a boolean.")
         self.data_augmentation = data_augmentation
+        if not isinstance(use_pet_suv, bool):
+            raise ValueError("use_pet_suv must be a boolean.")
+        self.use_pet_suv = use_pet_suv
         self.scheduler_config = dict(scheduler_config) if scheduler_config else {
             "name": "step",
             "step_size": 100,
@@ -557,7 +566,6 @@ class TrainingPipeline:
         self.losses = TrainingLosses(
             segmentation_classes=model.out_channels,
             loss_weights=loss_weights,
-            class_weight_power=class_weight_power,
             binary_segmentation=binary_segmentation,
         )
         self.normalization_stats: Optional[Dict[str, Dict[str, float]]] = None
@@ -598,6 +606,7 @@ class TrainingPipeline:
             records=records,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
+            use_pet_suv=self.use_pet_suv,
         )
 
         if splits is None:
@@ -618,15 +627,16 @@ class TrainingPipeline:
         missing_val = [r.series_id for r in val_records if not volume_check.has_required_volumes(r)]
         train_records = [r for r in train_records if r.series_id not in set(missing_train)]
         val_records = [r for r in val_records if r.series_id not in set(missing_val)]
+        pet_type = "PET_SUV" if self.use_pet_suv else "PET"
         if missing_train or missing_val:
             print(
-                "[Warning] Excluding studies without exactly one PET and one MRI_T2 volume: "
+                f"[Warning] Excluding studies without exactly one {pet_type} and one MRI_T2 volume: "
                 f"train={missing_train}, validation={missing_val}"
             )
         if not train_records:
-            raise ValueError("No training studies have both PET and MRI_T2 volumes.")
+            raise ValueError(f"No training studies have both {pet_type} and MRI_T2 volumes.")
         if not val_records:
-            raise ValueError("No validation studies have both PET and MRI_T2 volumes.")
+            raise ValueError(f"No validation studies have both {pet_type} and MRI_T2 volumes.")
         print("training records:", [i.series_id for i in train_records])
         print("validation records:", [i.series_id for i in val_records])
 
@@ -635,6 +645,7 @@ class TrainingPipeline:
             records=train_records,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
+            use_pet_suv=self.use_pet_suv,
         )
         if self.grouped_normalization:
             self.normalization_stats = train_dataset.compute_normalization_stats()
@@ -643,7 +654,6 @@ class TrainingPipeline:
             self.normalization_stats = None
         if (
             not self.binary_segmentation
-            and self.losses.class_weight_power is not None
         ):
             self._configure_class_weights(train_dataset)
         val_dataset = ProstateDataset(
@@ -652,6 +662,7 @@ class TrainingPipeline:
             normalization_stats=self.normalization_stats,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
+            use_pet_suv=self.use_pet_suv,
         )
 
         train_loader = DataLoader(
@@ -693,16 +704,6 @@ class TrainingPipeline:
             segmentation_counts += counts
             valid_segmentation_patients += 1
 
-        self.losses.configure_class_weights(segmentation_counts)
-        print(
-            "[Info] Inverse-frequency segmentation weights:",
-            self.losses.segmentation_class_weights.tolist(),
-            "from voxel counts:",
-            segmentation_counts.tolist(),
-            "for classes:",
-            segmentation_labels(self.binary_segmentation, self.exclude_low_score_only_patients),
-            f"({valid_segmentation_patients} valid training masks)",
-        )
 
     def _configure_scheduler(self):
         """Create the requested LR scheduler and remember how it should be stepped."""
@@ -810,14 +811,24 @@ class TrainingPipeline:
         )
         self._configure_scheduler()
 
-        metric_names = ("total", "segmentation", "dice")
-        history = {f"{split}_{name}": [] for split in ("train", "val") for name in metric_names}
+        metric_names = ("total", "segmentation", "dice", "foreground_dice")
+        # Channel index i (i >= 1) maps to foreground_labels[i - 1].
+        foreground_labels = segmentation_labels(
+            self.binary_segmentation, self.exclude_low_score_only_patients
+        )[1:]
+        class_metric_names = tuple(f"dice_{label}" for label in foreground_labels)
+        history = {
+            f"{split}_{name}": []
+            for split in ("train", "val")
+            for name in metric_names + class_metric_names
+        }
         best_val_loss = float("inf")
         epochs_no_improve = 0
 
         def run_epoch(loader, training):
             self.model.train(training)
             totals = {name: [] for name in metric_names}
+            per_class_totals = {name: [] for name in class_metric_names}
             if training:
                 self.optimizer.zero_grad(set_to_none=True)
             loader_length = len(loader)
@@ -833,7 +844,7 @@ class TrainingPipeline:
                 with torch.set_grad_enabled(training):
                     with torch.autocast(
                         device_type=self.device.type,
-                        dtype=torch.float16,
+                        dtype=torch.bfloat16,
                         enabled=use_mixed_precision,
                     ):
                         outputs = self.model(images)
@@ -858,28 +869,45 @@ class TrainingPipeline:
                             self.optimizer.zero_grad(set_to_none=True)
                 for name in metric_names:
                     totals[name].append(float(losses[name].detach().cpu()))
+                for class_index, class_dice in losses["per_class_dice"].items():
+                    per_class_totals[class_metric_names[class_index - 1]].append(
+                        float(class_dice.cpu())
+                    )
             if not totals["total"]:
                 raise ValueError(f"No valid segmentation targets found in {split_name} data.")
-            return {
+            metrics = {
                 name: float(np.mean(values)) if values else 0.0
                 for name, values in totals.items()
             }
+            # NaN marks classes absent from every batch of this epoch.
+            metrics.update({
+                name: float(np.mean(values)) if values else float("nan")
+                for name, values in per_class_totals.items()
+            })
+            return metrics
 
         for epoch in range(1, self.epochs + 1):
             train_metrics = run_epoch(self.train_loader, training=True)
             with torch.no_grad():
                 val_metrics = run_epoch(self.val_loader, training=False)
 
-            for name in metric_names:
+            for name in metric_names + class_metric_names:
                 history[f"train_{name}"].append(train_metrics[name])
                 history[f"val_{name}"].append(val_metrics[name])
 
+            class_dice_log = ", ".join(
+                f"{label} {train_metrics[name]:.4f}/{val_metrics[name]:.4f}"
+                for label, name in zip(foreground_labels, class_metric_names)
+            )
             print(
                 f"Epoch {epoch}/{self.epochs} | "
                 f"train loss {train_metrics['total']:.4f} "
-                f"(seg {train_metrics['segmentation']:.4f}, Dice {train_metrics['dice']:.4f}) | "
+                f"(seg {train_metrics['segmentation']:.4f}, Dice {train_metrics['dice']:.4f}, "
+                f"FG Dice {train_metrics['foreground_dice']:.4f}) | "
                 f"val loss {val_metrics['total']:.4f} "
-                f"(seg {val_metrics['segmentation']:.4f}, Dice {val_metrics['dice']:.4f})"
+                f"(seg {val_metrics['segmentation']:.4f}, Dice {val_metrics['dice']:.4f}, "
+                f"FG Dice {val_metrics['foreground_dice']:.4f}) | "
+                f"Dice per class train/val: {class_dice_log}"
             )
 
             val_loss = val_metrics["total"]
