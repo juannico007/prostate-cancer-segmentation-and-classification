@@ -35,27 +35,11 @@ class TrainingLosses(nn.Module):
         self.segmentation_classes = segmentation_classes
         self.binary_segmentation = binary_segmentation
         self.segmentation_weight = float(loss_weights.get("segmentation", 1.0))
-        self.class_weight_power = (
-            float(class_weight_power)
-            if class_weight_power is not None and not binary_segmentation
-            else None
-        )
-        self.register_buffer("segmentation_class_weights", None)
-
-    def configure_class_weights(self, segmentation_counts):
-        if self.class_weight_power is None:
-            self.segmentation_class_weights = None
-            return
-
-        self.segmentation_class_weights = inverse_square_class_weights(
-            segmentation_counts,
-            self.class_weight_power,
-        )
 
     def _segmentation_loss(self, logits, targets, valid):
         if not valid.any():
             zero_loss = logits.sum() * 0
-            return zero_loss, zero_loss.detach()
+            return zero_loss, zero_loss.detach(), zero_loss.detach(), {}
 
         valid_logits = logits[valid]
         valid_targets = targets[valid]
@@ -69,24 +53,33 @@ class TrainingLosses(nn.Module):
             intersection = (probabilities * binary_targets).sum()
             denominator = probabilities.sum() + binary_targets.sum()
             dice = (2 * intersection + 1e-5) / (denominator + 1e-5)
-            return binary_cross_entropy + (1 - dice), dice
+            return binary_cross_entropy + (1 - dice), dice, dice.detach(), {1: dice.detach()}
 
         cross_entropy = F.cross_entropy(
             valid_logits,
             valid_targets,
-            weight=self.segmentation_class_weights,
         )
         probabilities = torch.softmax(valid_logits, dim=1)
         dice_scores = []
+        per_class_dice = {}
         for class_index in range(1, self.segmentation_classes):
             class_targets = valid_targets == class_index
             if class_targets.any():
                 class_probabilities = probabilities[:, class_index]
                 intersection = (class_probabilities * class_targets).sum()
                 denominator = class_probabilities.sum() + class_targets.sum()
-                dice_scores.append((2 * intersection + 1e-5) / (denominator + 1e-5))
+                class_dice = (2 * intersection + 1e-5) / (denominator + 1e-5)
+                dice_scores.append(class_dice)
+                per_class_dice[class_index] = class_dice.detach()
         dice = torch.stack(dice_scores).mean() if dice_scores else cross_entropy.new_tensor(1.0)
-        return cross_entropy + (1 - dice), dice
+        # Binary lesion-vs-background Dice, ignoring which lesion class was predicted.
+        with torch.no_grad():
+            foreground_probabilities = 1 - probabilities[:, 0]
+            foreground_targets = valid_targets > 0
+            intersection = (foreground_probabilities * foreground_targets).sum()
+            denominator = foreground_probabilities.sum() + foreground_targets.sum()
+            foreground_dice = (2 * intersection + 1e-5) / (denominator + 1e-5)
+        return cross_entropy + (1 - dice), dice, foreground_dice, per_class_dice
 
     def forward(self, outputs, batch):
         segmentation_logits = outputs["segmentation_logits"].float()
@@ -98,7 +91,7 @@ class TrainingLosses(nn.Module):
             segmentation_logits.device,
             non_blocking=True,
         )
-        segmentation_loss, dice = self._segmentation_loss(
+        segmentation_loss, dice, foreground_dice, per_class_dice = self._segmentation_loss(
             segmentation_logits,
             segmentation_targets,
             segmentation_valid,
@@ -108,4 +101,6 @@ class TrainingLosses(nn.Module):
             "total": total_loss,
             "segmentation": segmentation_loss,
             "dice": dice,
+            "foreground_dice": foreground_dice,
+            "per_class_dice": per_class_dice,
         }
