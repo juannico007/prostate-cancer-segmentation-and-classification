@@ -109,10 +109,12 @@ def aggregate_split(fold_metrics):
     }
 
 
-def plot_cv_dice_curves(fold_histories, output_path):
-    """Plot per-fold train/validation Dice curves plus the across-fold mean and std."""
-    figure, axes = plt.subplots(1, 2, figsize=(13, 4.8), constrained_layout=True)
+def plot_cv_per_fold_curves(fold_histories, output_path):
+    """Plot per-fold train/validation Dice and Loss curves."""
+    figure, axes = plt.subplots(1, 2, figsize=(14, 5), constrained_layout=True)
     colors = plt.cm.tab10.colors
+    
+    # Left: per-fold Dice curves
     for index, (fold, history) in enumerate(sorted(fold_histories.items())):
         color = colors[index % len(colors)]
         for split, style in (("train", "--"), ("val", "-")):
@@ -129,9 +131,35 @@ def plot_cv_dice_curves(fold_histories, output_path):
     axes[0].grid(True, alpha=0.3)
     axes[0].legend(fontsize="small", ncol=2)
 
+    # Right: per-fold Loss curves
+    for index, (fold, history) in enumerate(sorted(fold_histories.items())):
+        color = colors[index % len(colors)]
+        for split, style in (("train", "--"), ("val", "-")):
+            values = history.get(f"{split}_total") or []
+            axes[1].plot(
+                np.arange(1, len(values) + 1), values, style, color=color,
+                label=f"Fold {fold} {split}", alpha=0.85,
+            )
+        best_index = int(np.argmin(history["val_total"]))
+        axes[1].scatter(best_index + 1, history["val_total"][best_index], color=color, marker="o", zorder=3)
+    axes[1].set_title("Loss per fold (dot = checkpointed epoch)")
+    axes[1].set_xlabel("Epoch")
+    axes[1].set_ylabel("Total Loss")
+    axes[1].grid(True, alpha=0.3)
+    axes[1].legend(fontsize="small", ncol=2)
+
+    figure.savefig(output_path, dpi=160)
+    plt.close(figure)
+
+
+def plot_cv_mean_std_curves(fold_histories, output_path):
+    """Plot mean ± std train/validation Dice and Loss curves across folds."""
+    figure, axes = plt.subplots(1, 2, figsize=(14, 5), constrained_layout=True)
+    
+    # Left: Mean ± std Dice curves
     max_epochs = max(len(history.get("val_dice") or []) for history in fold_histories.values())
     epochs = np.arange(1, max_epochs + 1)
-    for split, label in (("train", "Train"), ("val", "Validation")):
+    for split, label, color in (("train", "Train", "tab:blue"), ("val", "Validation", "tab:orange")):
         curves = [history.get(f"{split}_dice") or [] for history in fold_histories.values()]
         means, stds = [], []
         for epoch_index in range(max_epochs):
@@ -139,11 +167,30 @@ def plot_cv_dice_curves(fold_histories, output_path):
             means.append(np.mean(values))
             stds.append(np.std(values))
         means, stds = np.array(means), np.array(stds)
-        axes[1].plot(epochs, means, label=f"{label} mean")
-        axes[1].fill_between(epochs, means - stds, means + stds, alpha=0.25)
-    axes[1].set_title(f"Mean +/- std Dice across {len(fold_histories)} folds")
+        axes[0].plot(epochs, means, label=f"{label} mean", color=color, linewidth=2)
+        axes[0].fill_between(epochs, means - stds, means + stds, alpha=0.25, color=color)
+    axes[0].set_title(f"Mean +/- std Dice across {len(fold_histories)} folds")
+    axes[0].set_xlabel("Epoch")
+    axes[0].set_ylabel("Soft Dice")
+    axes[0].grid(True, alpha=0.3)
+    axes[0].legend()
+
+    # Right: Mean ± std Loss curves
+    max_epochs = max(len(history.get("val_total") or []) for history in fold_histories.values())
+    epochs = np.arange(1, max_epochs + 1)
+    for split, label, color in (("train", "Train", "tab:blue"), ("val", "Validation", "tab:orange")):
+        curves = [history.get(f"{split}_total") or [] for history in fold_histories.values()]
+        means, stds = [], []
+        for epoch_index in range(max_epochs):
+            values = [curve[epoch_index] for curve in curves if epoch_index < len(curve)]
+            means.append(np.mean(values))
+            stds.append(np.std(values))
+        means, stds = np.array(means), np.array(stds)
+        axes[1].plot(epochs, means, label=f"{label} mean", color=color, linewidth=2)
+        axes[1].fill_between(epochs, means - stds, means + stds, alpha=0.25, color=color)
+    axes[1].set_title(f"Mean +/- std Loss across {len(fold_histories)} folds")
     axes[1].set_xlabel("Epoch")
-    axes[1].set_ylabel("Soft Dice")
+    axes[1].set_ylabel("Total Loss")
     axes[1].grid(True, alpha=0.3)
     axes[1].legend()
 
@@ -263,7 +310,8 @@ def main():
             "segmentation class",
         )
 
-    plot_cv_dice_curves(fold_histories, output_dir / "cv_dice_curves.png")
+    plot_cv_per_fold_curves(fold_histories, output_dir / "cv_per_fold_curves.png")
+    plot_cv_mean_std_curves(fold_histories, output_dir / "cv_mean_std_curves.png")
     summary_path = output_dir / "cv_metrics.json"
     with summary_path.open("w", encoding="utf-8") as stream:
         json.dump(summary, stream, indent=2)
@@ -288,7 +336,8 @@ def main():
         f"{output_dir}/fold_<i>/<split>/predicted_segmentations/patient_<id>/"
     )
     print(f"Saved cross-validation metrics: {summary_path}")
-    print(f"Saved Dice curves: {output_dir / 'cv_dice_curves.png'}")
+    print(f"Saved per-fold curves: {output_dir / 'cv_per_fold_curves.png'}")
+    print(f"Saved mean ± std curves: {output_dir / 'cv_mean_std_curves.png'}")
 
 
 if __name__ == "__main__":

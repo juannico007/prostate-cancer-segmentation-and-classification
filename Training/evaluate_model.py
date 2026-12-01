@@ -300,6 +300,7 @@ def evaluate_records(
         normalization_stats=normalization_stats,
         binary_segmentation=binary_segmentation,
         exclude_low_score_only_patients=config.get("exclude_low_score_only_patients", True),
+        use_pet_suv=config.get("use_pet_suv", False),
     )
     if normalization_stats is not None:
         print(f"Using training-set normalization parameters: {normalization_stats}")
@@ -332,7 +333,7 @@ def evaluate_records(
         batch = collate_fn([sample])
         image = batch["image"].to(device)
         with torch.inference_mode():
-            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
                 logits = model(image)["segmentation_logits"].float()
         if binary_segmentation:
             probability = torch.sigmoid(logits)[0, 0]
