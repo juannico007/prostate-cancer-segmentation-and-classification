@@ -60,6 +60,7 @@ def preprocess_patient(
     normalization: Literal["zscore", "minmax", "none"] = "zscore",
     mask_patterns: Sequence[str] = resample_images.DEFAULT_MASK_PATTERNS,
     save_intermediate: bool = False,
+    save_interpolated_masks: bool = False,
     intermediate_folder: Path | None = None,
 ) -> None:
     """Process one patient; only final images persist unless debugging is enabled.
@@ -73,6 +74,9 @@ def preprocess_patient(
     
     Saves study_{patient}_PET_SUV.nii.gz: PET with SUV values resampled to MRI
     reference before intensity normalization, for quantitative analysis.
+    
+    When save_interpolated_masks is True, also saves linearly interpolated and
+    thresholded versions of lesion masks with "_interpolated" suffix.
     """
     folder = Path(patient_folder).resolve()
     output = Path(output_folder).resolve()
@@ -180,9 +184,12 @@ def preprocess_patient(
         source = sitk.ReadImage(str(path))
         print(f"Original {patient} mask {relative} "
               f"spacing (x, y, z) mm: {source.GetSpacing()}")
-        mask = _to_itk(resample_images.resample_to_reference(
+        
+        # Nearest-neighbor version (original)
+        mask_nn_sitk = resample_images.resample_to_reference(
             source, grid, is_mask=True
-        ))
+        )
+        mask = _to_itk(mask_nn_sitk)
         if debug is not None:
             _write(mask, debug / "01_spacing" / relative)
         cropped_mask = crop(mask)
@@ -192,6 +199,32 @@ def preprocess_patient(
             normalize_images.resample_mask_to_reference(cropped_mask, final_mri),
             output / relative,
         )
+
+        print(save_interpolated_masks)
+        # Linear interpolation version if requested
+        if save_interpolated_masks:
+            print(f"Saving interpolated mask for {patient}: {relative}")
+            mask_linear_sitk = resample_images.resample_to_reference(
+                source, grid, is_mask=True, mask_interpolation="linear"
+            )
+            mask_linear_array = sitk.GetArrayFromImage(mask_linear_sitk)
+            mask_linear_binary = (mask_linear_array > 0.5).astype(np.uint8)
+            mask_linear_binary_sitk = sitk.GetImageFromArray(mask_linear_binary)
+            mask_linear_binary_sitk.CopyInformation(mask_linear_sitk)
+            mask_linear_binary_itk = _to_itk(mask_linear_binary_sitk)
+            
+            interpolated_relative = Path(str(relative).replace(".nii.gz", "_interpolated.nii.gz"))
+            if debug is not None:
+                _write(mask_linear_binary_itk, debug / "01_spacing" / interpolated_relative)
+            
+            cropped_mask_linear = crop(mask_linear_binary_itk)
+            if debug is not None:
+                _write(cropped_mask_linear, debug / "02_cropped" / interpolated_relative)
+            
+            _write(
+                normalize_images.resample_mask_to_reference(cropped_mask_linear, final_mri),
+                output / interpolated_relative,
+            )
     print(f"Preprocessed {patient}: size={tuple(itk.size(final_mri))}, "
           f"spacing={tuple(final_mri.GetSpacing())}")
 
@@ -207,6 +240,7 @@ def run_preprocessing(
     normalization: Literal["zscore", "minmax", "none"] = "zscore",
     mask_patterns: Sequence[str] = resample_images.DEFAULT_MASK_PATTERNS,
     save_intermediate: bool = False,
+    save_interpolated_masks: bool = True,
 ) -> None:
     """Run all patient subfolders sequentially, saving only final outputs by default."""
     source = Path(input_dir).resolve()
@@ -225,6 +259,7 @@ def run_preprocessing(
             target_size=target_size, interpolator=interpolator,
             normalization=normalization, mask_patterns=mask_patterns,
             save_intermediate=save_intermediate,
+            save_interpolated_masks=True,
             intermediate_folder=debug / folder.name,
         )
 
@@ -244,6 +279,8 @@ def main() -> None:
                         default=resample_images.DEFAULT_MASK_PATTERNS)
     parser.add_argument("--save-intermediate", action="store_true",
                         help="Persist spacing/crop outputs in <output-dir>_intermediate.")
+    parser.add_argument("--save-interpolated-masks", action="store_true",
+                        help="Also save linearly interpolated and thresholded mask versions with _interpolated suffix.")
     args = parser.parse_args()
     run_preprocessing(**vars(args))
 
