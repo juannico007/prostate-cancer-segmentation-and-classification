@@ -206,6 +206,7 @@ def load_config(config_path):
         ("grouped_normalization", True),
         ("binary_segmentation", False),
         ("exclude_low_score_only_patients", True),
+        ("interpolated_masks", False),
     ):
         if not isinstance(config.get(key, default), bool):
             raise ValueError(f"{key} must be a boolean in the config file.")
@@ -301,6 +302,7 @@ def evaluate_records(
         binary_segmentation=binary_segmentation,
         exclude_low_score_only_patients=config.get("exclude_low_score_only_patients", True),
         use_pet_suv=config.get("use_pet_suv", False),
+        interpolated_masks=config.get("interpolated_masks", False),
     )
     if normalization_stats is not None:
         print(f"Using training-set normalization parameters: {normalization_stats}")
@@ -439,6 +441,7 @@ def evaluate_records(
     patient_dice_values = [value for value in per_patient_dice.values() if value is not None]
     return {
         "evaluated_patients": evaluated_patients,
+        "interpolated_masks": dataset.interpolated_masks,
         "segmentation_patients": segmentation_patients,
         "skipped_patients": skipped_patients,
         "segmentation": {

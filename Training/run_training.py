@@ -89,6 +89,7 @@ def train_run(
         data_augmentation=hyperparams.get("data_augmentation", True),
         exclude_low_score_only_patients=hyperparams["exclude_low_score_only_patients"],
         use_pet_suv=hyperparams.get("use_pet_suv", False),
+        interpolated_masks=hyperparams.get("interpolated_masks", False),
     )
 
     print(f"\n[4/5] Creating Pytorch dataloaders{fold_label}...")
@@ -206,6 +207,10 @@ def main():
     if not isinstance(exclude_low_score_only_patients, bool):
         raise ValueError("exclude_low_score_only_patients must be a boolean in the config file.")
     hyperparams["exclude_low_score_only_patients"] = exclude_low_score_only_patients
+    interpolated_masks = hyperparams.get("interpolated_masks", False)
+    if not isinstance(interpolated_masks, bool):
+        raise ValueError("interpolated_masks must be a boolean in the config file.")
+    hyperparams["interpolated_masks"] = interpolated_masks
 
     k_folds = get_k_folds(hyperparams)
     hyperparams["k_folds"] = k_folds

@@ -285,6 +285,7 @@ def main():
         "k_folds": k_folds,
         "evaluated_folds": sorted(fold_histories),
         "binary_segmentation": binary_segmentation,
+        "interpolated_masks": config.get("interpolated_masks", False),
         "training_history": summarize_fold_histories(fold_histories),
         "evaluation": {},
     }

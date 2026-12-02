@@ -240,7 +240,7 @@ def write_split_csvs(data_csv: Path, splits: Dict[str, List[Record]], output_dir
     return output_paths
 
 class ProstateDataset(Dataset):
-    """Dataset that fetches patient volumes using the records."""
+    """Load patient volumes, building targets from available masks of the selected variant."""
 
     def __init__(
         self,
@@ -250,6 +250,7 @@ class ProstateDataset(Dataset):
         binary_segmentation: bool = False,
         exclude_low_score_only_patients: bool = False,
         use_pet_suv: bool = False,
+        interpolated_masks: bool = False,
     ):
         self.nii_path = str(nii_path)
         self.records = records
@@ -260,6 +261,9 @@ class ProstateDataset(Dataset):
         if not isinstance(use_pet_suv, bool):
             raise ValueError("use_pet_suv must be a boolean.")
         self.use_pet_suv = use_pet_suv
+        if not isinstance(interpolated_masks, bool):
+            raise ValueError("interpolated_masks must be a boolean.")
+        self.interpolated_masks = interpolated_masks
         if normalization_stats is not None:
             validated_stats = {}
             for modality in ("mri", "pet"):
@@ -356,13 +360,15 @@ class ProstateDataset(Dataset):
         return stats
 
     def _get_lesion_mask(self, patient_path, lesion_id):
+        suffix = "_interpolated" if self.interpolated_masks else ""
+        pattern = f"*Lesion_{lesion_id}{suffix}.nii.gz"
         lesion_paths = list(
-            patient_path.rglob(f"*Lesion_{lesion_id}.nii.gz")
+            patient_path.rglob(pattern)
         )
 
         if len(lesion_paths) != 1:
             raise ValueError(
-                f"Expected exactly one mask for lesion {lesion_id}, "
+                f"Patient {patient_path.name}: expected exactly one mask matching {pattern}, "
                 f"found {len(lesion_paths)}"
             )
 
@@ -402,7 +408,7 @@ class ProstateDataset(Dataset):
                     patient_path,
                     lesion.lesion_id
                 )
-            except ValueError:
+            except ValueError as error:
                 mask = None
 
             if mask is not None:
@@ -503,6 +509,7 @@ class TrainingPipeline:
         data_augmentation: bool = True,
         exclude_low_score_only_patients: bool = False,
         use_pet_suv: bool = False,
+        interpolated_masks: bool = False,
         ):
         """
         Initialize training pipeline.
@@ -558,6 +565,9 @@ class TrainingPipeline:
         if not isinstance(use_pet_suv, bool):
             raise ValueError("use_pet_suv must be a boolean.")
         self.use_pet_suv = use_pet_suv
+        if not isinstance(interpolated_masks, bool):
+            raise ValueError("interpolated_masks must be a boolean.")
+        self.interpolated_masks = interpolated_masks
         self.scheduler_config = dict(scheduler_config) if scheduler_config else {
             "name": "step",
             "step_size": 100,
@@ -607,6 +617,7 @@ class TrainingPipeline:
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
             use_pet_suv=self.use_pet_suv,
+            interpolated_masks=self.interpolated_masks,
         )
 
         if splits is None:
@@ -646,6 +657,7 @@ class TrainingPipeline:
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
             use_pet_suv=self.use_pet_suv,
+            interpolated_masks=self.interpolated_masks,
         )
         if self.grouped_normalization:
             self.normalization_stats = train_dataset.compute_normalization_stats()
@@ -663,6 +675,7 @@ class TrainingPipeline:
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
             use_pet_suv=self.use_pet_suv,
+            interpolated_masks=self.interpolated_masks,
         )
 
         train_loader = DataLoader(

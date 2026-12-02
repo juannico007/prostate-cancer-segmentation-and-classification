@@ -331,6 +331,7 @@ def main():
             binary_segmentation=binary_segmentation,
             exclude_low_score_only_patients=exclude_low_score_only_patients,
             use_pet_suv=model_config.get("use_pet_suv", False),
+            interpolated_masks=model_config.get("interpolated_masks", False),
         )
         
         if not dataset.has_required_volumes(patient_record):
