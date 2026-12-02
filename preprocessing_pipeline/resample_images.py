@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal, Sequence
 from tqdm import tqdm
 
+import numpy as np
 import SimpleITK as sitk
 
 
@@ -36,30 +37,39 @@ def resample_to_reference(
     *,
     is_mask: bool = False,
     interpolator: Interpolation = "spline",
+    mask_interpolation: Literal["nearest", "linear"] | None = None,
 ) -> sitk.Image:
     """Match a reference grid; preserve mask labels or return float32 intensities.
 
     Inputs must already share physical coordinates (be registered). Points
-    outside the source image are filled with zero. Masks always use nearest
-    neighbor, regardless of the intensity interpolation setting.
+    outside the source image are filled with zero. Masks use nearest neighbor
+    by default, or linear if mask_interpolation is explicitly set to "linear".
     """
     _validate_image(image)
     _validate_image(reference)
     if interpolator not in ("spline", "linear"):
         raise ValueError(f"Unknown intensity interpolator: {interpolator}")
-    interpolation = (
-        sitk.sitkNearestNeighbor
-        if is_mask
-        else sitk.sitkBSpline if interpolator == "spline" else sitk.sitkLinear
-    )
-    source = image if is_mask else sitk.Cast(image, sitk.sitkFloat32)
+    if mask_interpolation is not None and mask_interpolation not in ("nearest", "linear"):
+        raise ValueError(f"Unknown mask interpolation: {mask_interpolation}")
+    
+    if is_mask:
+        if mask_interpolation == "linear":
+            interpolation = sitk.sitkLinear
+            source = sitk.Cast(image, sitk.sitkFloat32)
+        else:
+            interpolation = sitk.sitkNearestNeighbor
+            source = image
+    else:
+        interpolation = sitk.sitkBSpline if interpolator == "spline" else sitk.sitkLinear
+        source = sitk.Cast(image, sitk.sitkFloat32)
+    
     return sitk.Resample(
         source,
         reference,
         sitk.Transform(3, sitk.sitkIdentity),
         interpolation,
         0.0,
-        source.GetPixelID(),
+        sitk.sitkFloat32 if is_mask and mask_interpolation == "linear" else source.GetPixelID(),
     )
 
 
@@ -69,6 +79,7 @@ def resample_to_spacing(
     *,
     is_mask: bool = False,
     interpolator: Interpolation = "spline",
+    mask_interpolation: Literal["nearest", "linear"] | None = None,
 ) -> sitk.Image:
     """Resample to (x, y, z) spacing in mm, retaining origin and direction.
 
@@ -89,7 +100,8 @@ def resample_to_spacing(
     reference.SetOrigin(image.GetOrigin())
     reference.SetDirection(image.GetDirection())
     return resample_to_reference(
-        image, reference, is_mask=is_mask, interpolator=interpolator
+        image, reference, is_mask=is_mask, interpolator=interpolator,
+        mask_interpolation=mask_interpolation
     )
 
 
@@ -103,12 +115,15 @@ def process_patient_nifti(
     mri_pattern: str = "study_{patient}_MRI_T2.nii.gz",
     pet_pattern: str = "study_{patient}_PET.nii.gz",
     mask_patterns: Sequence[str] = DEFAULT_MASK_PATTERNS,
+    save_interpolated_masks: bool = False,
 ) -> None:
     """Write one patient's MRI, PET and matched masks without changing inputs.
 
     Patterns are relative to the patient folder; MRI/PET names may contain
     ``{patient}``. Mask glob patterns are searched recursively. Relative file
-    names and mask pixel types are preserved in the output.
+    names and mask pixel types are preserved in the output. When
+    save_interpolated_masks is True, also saves linearly interpolated and
+    thresholded versions with "_interpolated" suffix.
     """
     folder = Path(patient_folder).resolve()
     output = Path(output_folder).resolve()
@@ -144,10 +159,30 @@ def process_patient_nifti(
         mask = sitk.ReadImage(str(path))
         print(f"Original {patient} mask {path.relative_to(folder)} "
               f"spacing (x, y, z) mm: {mask.GetSpacing()}")
-        mask = resample_to_reference(mask, mri, is_mask=True)
+        
+        # Save nearest-neighbor version (original behavior)
+        mask_nn = resample_to_reference(mask, mri, is_mask=True)
         destination = output / path.relative_to(folder)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        sitk.WriteImage(mask, str(destination))
+        sitk.WriteImage(mask_nn, str(destination))
+        
+        # Save linear interpolation version if requested
+        if save_interpolated_masks:
+            mask_linear = resample_to_reference(mask, mri, is_mask=True, mask_interpolation="linear")
+            mask_linear_array = sitk.GetArrayFromImage(mask_linear)
+            mask_linear_binary = (mask_linear_array > 0.5).astype(np.uint8)
+            mask_linear_binary_sitk = sitk.GetImageFromArray(mask_linear_binary)
+            mask_linear_binary_sitk.CopyInformation(mask_linear)
+            
+            # Insert "_interpolated" before the file extension
+            original_name = path.name
+            if original_name.endswith(".nii.gz"):
+                interpolated_name = original_name[:-7] + "_interpolated.nii.gz"
+            else:
+                interpolated_name = original_name + "_interpolated"
+            interpolated_path = output / path.relative_to(folder).parent / interpolated_name
+            interpolated_path.parent.mkdir(parents=True, exist_ok=True)
+            sitk.WriteImage(mask_linear_binary_sitk, str(interpolated_path))
     #print(f"Resampled {patient}: spacing={mri.GetSpacing()}, "
     #      f"size={mri.GetSize()}, masks={len(mask_paths)}")
 
@@ -167,6 +202,8 @@ def main() -> None:
     parser.add_argument("--pet-pattern", default="study_{patient}_PET.nii.gz")
     parser.add_argument("--mask-patterns", nargs="+", default=DEFAULT_MASK_PATTERNS,
                         help="Recursive mask globs; quote these in the shell.")
+    parser.add_argument("--save-interpolated-masks", action="store_true",
+                        help="Also save linearly interpolated and thresholded mask versions with _interpolated suffix.")
     args = parser.parse_args()
     _validate_spacing(args.spacing)
     input_dir = args.input_dir.resolve()
@@ -184,6 +221,7 @@ def main() -> None:
             mri_pattern=args.mri_pattern,
             pet_pattern=args.pet_pattern,
             mask_patterns=args.mask_patterns,
+            save_interpolated_masks=args.save_interpolated_masks,
         )
 
 
