@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pathlib import Path
 import csv
 from dataclasses import dataclass
+import math
 import os
 from loss_functions import TrainingLosses
 
@@ -20,6 +21,7 @@ from loss_functions import TrainingLosses
 class LesionRecord:
     lesion_id: int
     label: int
+    gleason: Optional[int] = None
 
 
 @dataclass
@@ -28,20 +30,28 @@ class Record:
     lesions: List[LesionRecord]
 
 
-def segmentation_labels(binary_segmentation=False, exclude_low_score_only_patients=False):
+def segmentation_labels(binary_segmentation=False, exclude_low_score_only_patients=False, divide_class_3=False):
     if binary_segmentation:
         return ("background", "lesion")
     first_score = 2 if exclude_low_score_only_patients else 1
+    if divide_class_3:
+        labels = ["background"] + [f"score_{score}" for score in range(first_score, 3)]
+        labels.extend(["score_3a", "score_3b"])
+        labels.extend([f"score_{score}" for score in range(4, 6)])
+        return tuple(labels)
     return ("background",) + tuple(f"score_{score}" for score in range(first_score, 6))
 
 
-def select_training_records(records, binary_segmentation, exclude_low_score_only_patients):
+def select_training_records(records, binary_segmentation, exclude_low_score_only_patients, divide_class_3=False):
     """Exclude score-1-only patients while retaining mixed-score patients."""
     if not exclude_low_score_only_patients:
         return records
+    
+    valid_scores = range(2, 7 if divide_class_3 else 6)
+    
     filtered_records = [
         record for record in records
-        if any(lesion.label in {2, 3, 4, 5} for lesion in record.lesions)
+        if any(lesion.label in valid_scores for lesion in record.lesions)
     ]
     mode = "Binary" if binary_segmentation else "Multiclass"
     print(
@@ -53,8 +63,17 @@ def select_training_records(records, binary_segmentation, exclude_low_score_only
     return filtered_records
 
 
-def load_records(data_csv: Path) -> List[Record]:
-    """Load metadata from CSV into Record objects."""
+def load_records(data_csv: Path, divide_class_3: bool = False) -> List[Record]:
+    """Load metadata from CSV into Record objects.
+    
+    Parameters
+    ----------
+    data_csv : Path
+        Path to the CSV file containing the data
+    divide_class_3 : bool
+        If True, divide PRIMARY score 3 into 3a (Gleason 0) and 3b (Gleason 1).
+        This remaps labels: 3->3a, 3->3b, 4->4, 5->5 to 3->3a, 4->3b, 5->4, 6->5
+    """
     grouped = defaultdict(list)
 
     with data_csv.open() as f:
@@ -62,6 +81,9 @@ def load_records(data_csv: Path) -> List[Record]:
         required = {"study_id", 
                     "PRIMARY", 
                     "lesion_id"}
+        
+        if divide_class_3:
+            required.add("Gleason")
         
         missing = required.difference(reader.fieldnames or set())
         if missing:
@@ -72,6 +94,32 @@ def load_records(data_csv: Path) -> List[Record]:
                 study_id = int(row["study_id"])
                 lesion_id = int(row["lesion_id"])
                 label = int(row["PRIMARY"])
+                gleason = None
+                
+                if divide_class_3:
+                    # Parse Gleason value: either empty, "Benign" (0), or a number (1)
+                    gleason_str = row.get("Gleason", "").strip()
+                    if gleason_str and gleason_str != "Benign":
+                        gleason = int(gleason_str)
+                    elif gleason_str == "Benign":
+                        gleason = 0
+                    
+                    # Remap labels when dividing class 3
+                    # Score 3 + Gleason 0 -> Label 3 (3a)
+                    # Score 3 + Gleason 1 -> Label 4 (3b)
+                    # Score 4 -> Label 5
+                    # Score 5 -> Label 6
+                    if label == 3:
+                        if gleason is None:
+                            print(f"[Warning] PRIMARY score 3 without Gleason value for study {study_id}, lesion {lesion_id}. Treating as 3a.")
+                            gleason = 0
+                        if gleason == 1:
+                            label = 4  # Map 3b to channel index 4
+                        # else gleason == 0: keep label as 3 (3a)
+                    elif label == 4:
+                        label = 5  # Shift score 4 to index 5
+                    elif label == 5:
+                        label = 6  # Shift score 5 to index 6
 
             except (TypeError, ValueError):
                 # Skip rows that look like headers or malformed entries
@@ -82,6 +130,7 @@ def load_records(data_csv: Path) -> List[Record]:
                     LesionRecord(
                         lesion_id=lesion_id,
                         label=label,
+                        gleason=gleason,
                     )
                 )
         records = [
@@ -249,6 +298,7 @@ class ProstateDataset(Dataset):
         normalization_stats: Optional[Dict[str, Dict[str, float]]] = None,
         binary_segmentation: bool = False,
         exclude_low_score_only_patients: bool = False,
+        divide_class_3: bool = False,
         use_pet_suv: bool = False,
         interpolated_masks: bool = False,
     ):
@@ -258,6 +308,9 @@ class ProstateDataset(Dataset):
         if not isinstance(exclude_low_score_only_patients, bool):
             raise ValueError("exclude_low_score_only_patients must be a boolean.")
         self.exclude_low_score_only_patients = exclude_low_score_only_patients
+        if not isinstance(divide_class_3, bool):
+            raise ValueError("divide_class_3 must be a boolean.")
+        self.divide_class_3 = divide_class_3
         if not isinstance(use_pet_suv, bool):
             raise ValueError("use_pet_suv must be a boolean.")
         self.use_pet_suv = use_pet_suv
@@ -399,9 +452,8 @@ class ProstateDataset(Dataset):
         segmentation_target = np.zeros(mri_volume.shape, dtype=np.int64)
         segmentation_valid = False
 
+        valid_labels = range(1, 7 if self.divide_class_3 else 6)
         for lesion in record.lesions:
-            if lesion.label not in {1, 2, 3, 4, 5}:
-                raise ValueError(f"Patient {patient}: invalid PRIMARY score {lesion.label}.")
             label = max(0, lesion.label - 1) if self.exclude_low_score_only_patients else lesion.label
             try:
                 mask = self._get_lesion_mask(
@@ -508,8 +560,11 @@ class TrainingPipeline:
         binary_segmentation: bool = False,
         data_augmentation: bool = True,
         exclude_low_score_only_patients: bool = False,
+        divide_class_3: bool = False,
         use_pet_suv: bool = False,
         interpolated_masks: bool = False,
+        regularization: str = "l2",
+        l1_strength: Optional[float] = None,
         ):
         """
         Initialize training pipeline.
@@ -520,12 +575,16 @@ class TrainingPipeline:
             batch_size: Batch size for training
             epochs: Number of training epochs
             learning_rate: Initial learning rate for the model
+            weight_decay: Adam's L2 regularization strength
+            regularization: One of none, l1, l2, or l1_l2
+            l1_strength: Coefficient of the sum of absolute trainable parameters
             early_stopping_patience: Number of epochs of no improving until early stopping
             lr_reduction_patience: Number of epochs of plateau until reducing lr
             lr_reduction_factor: Learning rate reduction on plateau
             min_lr: Minimum value for the learning rate
             checkpoint_path: Path to save best model
             loss_weights: dict with the segmentation loss weight
+            divide_class_3: If True, divide PRIMARY score 3 into 3a (Gleason 0) and 3b (Gleason 1)
             data_augmentation: Apply random right-angle rotations and axis reflections during training
         """
         self.model = model
@@ -533,6 +592,19 @@ class TrainingPipeline:
         self.epochs = epochs
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
+        if not isinstance(regularization, str) or regularization not in {"none", "l1", "l2", "l1_l2"}:
+            raise ValueError("regularization must be one of: none, l1, l2, l1_l2.")
+        if l1_strength is not None and (
+            isinstance(l1_strength, bool)
+            or not isinstance(l1_strength, (int, float))
+            or not math.isfinite(l1_strength)
+            or l1_strength < 0
+        ):
+            raise ValueError("l1_strength must be a finite non-negative number.")
+        if regularization in {"l1", "l1_l2"} and l1_strength is None:
+            raise ValueError("l1_strength must be specified for L1 regularization.")
+        self.regularization = regularization
+        self.l1_strength = l1_strength
         self.early_stopping_patience = early_stopping_patience
         self.lr_reduction_patience = lr_reduction_patience
         self.lr_reduction_factor = lr_reduction_factor
@@ -557,8 +629,16 @@ class TrainingPipeline:
         if not isinstance(exclude_low_score_only_patients, bool):
             raise ValueError("exclude_low_score_only_patients must be a boolean.")
         self.exclude_low_score_only_patients = exclude_low_score_only_patients
-        if exclude_low_score_only_patients and not binary_segmentation and model.out_channels != 5:
-            raise ValueError("Excluding PRIMARY score 1 requires a model with out_channels=5.")
+        if not isinstance(divide_class_3, bool):
+            raise ValueError("divide_class_3 must be a boolean.")
+        self.divide_class_3 = divide_class_3
+        
+        expected_channels = 1 if binary_segmentation else len(segmentation_labels(
+            binary_segmentation, exclude_low_score_only_patients, divide_class_3
+        ))
+        if model.out_channels != expected_channels:
+            raise ValueError(f"Selected segmentation mode requires out_channels={expected_channels}.")
+        
         if not isinstance(data_augmentation, bool):
             raise ValueError("data_augmentation must be a boolean.")
         self.data_augmentation = data_augmentation
@@ -607,7 +687,7 @@ class TrainingPipeline:
         split_seed = split_seed if split_seed is not None else self.split_seed
 
         if records is None:
-            records = load_records(Path(data_csv))
+            records = load_records(Path(data_csv), divide_class_3=self.divide_class_3)
         if not records:
             raise ValueError(f"No patch records found in {data_csv}")
 
@@ -616,6 +696,7 @@ class TrainingPipeline:
             records=records,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
+            divide_class_3=self.divide_class_3,
             use_pet_suv=self.use_pet_suv,
             interpolated_masks=self.interpolated_masks,
         )
@@ -629,10 +710,10 @@ class TrainingPipeline:
                 split_seed,
             )
         train_records = select_training_records(
-            splits["train"], self.binary_segmentation, self.exclude_low_score_only_patients
+            splits["train"], self.binary_segmentation, self.exclude_low_score_only_patients, self.divide_class_3
         )
         val_records = select_training_records(
-            splits["validation"], self.binary_segmentation, self.exclude_low_score_only_patients
+            splits["validation"], self.binary_segmentation, self.exclude_low_score_only_patients, self.divide_class_3
         )
         missing_train = [r.series_id for r in train_records if not volume_check.has_required_volumes(r)]
         missing_val = [r.series_id for r in val_records if not volume_check.has_required_volumes(r)]
@@ -656,6 +737,7 @@ class TrainingPipeline:
             records=train_records,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
+            divide_class_3=self.divide_class_3,
             use_pet_suv=self.use_pet_suv,
             interpolated_masks=self.interpolated_masks,
         )
@@ -674,6 +756,7 @@ class TrainingPipeline:
             normalization_stats=self.normalization_stats,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
+            divide_class_3=self.divide_class_3,
             use_pet_suv=self.use_pet_suv,
             interpolated_masks=self.interpolated_masks,
         )
@@ -820,14 +903,14 @@ class TrainingPipeline:
         self.optimizer = optim.Adam(
             self.model.parameters(),
             lr=self.learning_rate,
-            weight_decay=self.weight_decay,
+            weight_decay=self.weight_decay if self.regularization in {"l2", "l1_l2"} else 0,
         )
         self._configure_scheduler()
 
         metric_names = ("total", "segmentation", "dice", "foreground_dice")
         # Channel index i (i >= 1) maps to foreground_labels[i - 1].
         foreground_labels = segmentation_labels(
-            self.binary_segmentation, self.exclude_low_score_only_patients
+            self.binary_segmentation, self.exclude_low_score_only_patients, self.divide_class_3
         )[1:]
         class_metric_names = tuple(f"dice_{label}" for label in foreground_labels)
         history = {
@@ -864,6 +947,15 @@ class TrainingPipeline:
                         losses = self._compute_losses(outputs, batch)
 
                     if training:
+                        training_loss = losses["total"]
+                        if self.regularization in {"l1", "l1_l2"}:
+                            assert self.l1_strength is not None
+                            l1_penalty = sum(
+                                parameter.abs().sum()
+                                for parameter in self.model.parameters()
+                                if parameter.requires_grad
+                            )
+                            training_loss = training_loss + self.l1_strength * l1_penalty
                         group_start = (
                             batch_index // self.gradient_accumulation_steps
                         ) * self.gradient_accumulation_steps
@@ -871,7 +963,7 @@ class TrainingPipeline:
                             self.gradient_accumulation_steps,
                             loader_length - group_start,
                         )
-                        scaler.scale(losses["total"] / group_size).backward()
+                        scaler.scale(training_loss / group_size).backward()
                         is_update_step = (
                             (batch_index + 1) % self.gradient_accumulation_steps == 0
                             or batch_index + 1 == loader_length

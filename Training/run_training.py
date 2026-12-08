@@ -11,6 +11,7 @@ from training_pipeline import (
     kfold_split_records,
     load_records,
     select_training_records,
+    segmentation_labels,
     split_records,
     summarize_fold_histories,
     write_split_csvs,
@@ -90,6 +91,9 @@ def train_run(
         exclude_low_score_only_patients=hyperparams["exclude_low_score_only_patients"],
         use_pet_suv=hyperparams.get("use_pet_suv", False),
         interpolated_masks=hyperparams.get("interpolated_masks", False),
+        divide_class_3=hyperparams.get("divide_class_3", False),
+        regularization=hyperparams.get("regularization", "l2"),
+        l1_strength=hyperparams.get("l1_strength"),
     )
 
     print(f"\n[4/5] Creating Pytorch dataloaders{fold_label}...")
@@ -211,6 +215,10 @@ def main():
     if not isinstance(interpolated_masks, bool):
         raise ValueError("interpolated_masks must be a boolean in the config file.")
     hyperparams["interpolated_masks"] = interpolated_masks
+    divide_class_3 = hyperparams.get("divide_class_3", False)
+    if not isinstance(divide_class_3, bool):
+        raise ValueError("divide_class_3 must be a boolean in the config file.")
+    hyperparams["divide_class_3"] = divide_class_3
 
     k_folds = get_k_folds(hyperparams)
     hyperparams["k_folds"] = k_folds
@@ -235,7 +243,7 @@ def main():
     split_seed = int(hyperparams.get("split_seed", 42))
 
     print("\n[1/5] Loading records metadata...")
-    records = load_records(data_csv)
+    records = load_records(data_csv, divide_class_3=divide_class_3)
     if not records:
         raise ValueError(f"No records found in {data_csv}")
     # The held-out test set is identical in single-split and k-fold mode for the same seed.
@@ -248,17 +256,16 @@ def main():
     )
 
     unet_kwargs = dict(hyperparams.get("unet", {}))
-    if binary_segmentation:
-        unet_kwargs["out_channels"] = 1
-    elif exclude_low_score_only_patients:
-        unet_kwargs["out_channels"] = 5
+    unet_kwargs["out_channels"] = 1 if binary_segmentation else len(segmentation_labels(
+        binary_segmentation, exclude_low_score_only_patients, divide_class_3
+    ))
     hyperparams["unet"] = unet_kwargs
 
     hyperparams_path = experiment_dir / f"{model_name}_hyperparameters.json"
     if k_folds is None:
         for split in ("train", "validation"):
             splits[split] = select_training_records(
-                splits[split], binary_segmentation, exclude_low_score_only_patients
+                splits[split], binary_segmentation, exclude_low_score_only_patients, divide_class_3
             )
         with hyperparams_path.open("w", encoding="utf-8") as handle:
             json.dump(hyperparams, handle, indent=2, sort_keys=True)
@@ -274,6 +281,7 @@ def main():
         [record for record in records if record.series_id not in test_ids],
         binary_segmentation,
         exclude_low_score_only_patients,
+        divide_class_3,
     )
     folds = kfold_split_records(
         training_pool, k_folds, split_seed, test_records=splits["test"]

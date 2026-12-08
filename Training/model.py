@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+
 @torch.jit.script
 def autocrop(encoder_layer: torch.Tensor, decoder_layer: torch.Tensor):
     """
@@ -210,6 +211,7 @@ class DownBlock(nn.Module):
         activation: Activation function name
         normalization: Normalization type
         conv_mode: 'same' or 'valid' padding
+        dropout_rate: Dropout rate after each normalization (0.0 to 1.0)
 
     Returns:
         output_after_pooling, output_before_pooling
@@ -222,7 +224,8 @@ class DownBlock(nn.Module):
         pooling: bool = True,
         activation: str = 'relu',
         normalization: str = 'batch',
-        conv_mode: str = 'same'
+        conv_mode: str = 'same',
+        dropout_rate: float = 0.0
     ):
         super().__init__()
 
@@ -246,15 +249,25 @@ class DownBlock(nn.Module):
             self.norm1 = get_normalization(normalization=self.normalization, num_channels=self.out_channels)
             self.norm2 = get_normalization(normalization=self.normalization, num_channels=self.out_channels)
 
+        # Dropout after normalization
+        self.dropout = None
+        if dropout_rate > 0:
+            self.dropout = nn.Dropout3d(dropout_rate)
+
     def forward(self, x):
         y = self.conv1(x)
         y = self.act1(y)
         if self.normalization:
             y = self.norm1(y)
+        if self.dropout:
+            y = self.dropout(y)
+        
         y = self.conv2(y)
         y = self.act2(y)
         if self.normalization:
             y = self.norm2(y)
+        if self.dropout:
+            y = self.dropout(y)
 
         before_pool = y 
         if self.pooling:
@@ -272,6 +285,8 @@ class UpBlock(nn.Module):
         normalization: Normalization type
         conv_mode: 'same' or 'valid' padding
         up_mode: Upsampling type ('transposed' or interpolation mode)
+        attention: Whether to use grid attention
+        dropout_rate: Dropout rate after each normalization (0.0 to 1.0)
 
     Returns:
         Upsampled feature map.
@@ -285,7 +300,8 @@ class UpBlock(nn.Module):
         normalization: str = 'batch',
         conv_mode: str = 'same',
         up_mode: str = 'transposed',
-        attention: bool = True
+        attention: bool = True,
+        dropout_rate: float = 0.0
     ):
         super().__init__()
 
@@ -311,6 +327,10 @@ class UpBlock(nn.Module):
             self.norm2 = get_normalization(normalization=self.normalization, num_channels=self.out_channels)
             self.norm3 = get_normalization(normalization=self.normalization, num_channels=self.out_channels)
 
+        # Dropout after normalization
+        self.dropout = None
+        if dropout_rate > 0:
+            self.dropout = nn.Dropout3d(dropout_rate)
             
         if attention:
             self.attention = GridAttentionBlock(in_channels=in_channels // 2, gating_channels=in_channels)
@@ -322,7 +342,6 @@ class UpBlock(nn.Module):
     def forward(self, encoder_layer, decoder_layer):
         up_layer = self.up(decoder_layer)
         cropped_encoder_layer, dec_layer = autocrop(encoder_layer, up_layer)
-        #TODO implement the attention in the forward pass
         gated_encoder, att = self.attention(cropped_encoder_layer, decoder_layer)
 
         if self.up_mode != 'transposed':
@@ -330,21 +349,29 @@ class UpBlock(nn.Module):
         up_layer = self.act1(up_layer)
         if self.normalization:
             up_layer = self.norm1(up_layer)
+        if self.dropout:
+            up_layer = self.dropout(up_layer)
 
         merged_layer = self.concat(up_layer, gated_encoder)
         y = self.conv2(merged_layer)
         y = self.act2(y)
         if self.normalization:
             y = self.norm2(y)
+        if self.dropout:
+            y = self.dropout(y)
+        
         y = self.conv3(y)
         y = self.act3(y)
         if self.normalization:
             y = self.norm3(y)
+        if self.dropout:
+            y = self.dropout(y)
+        
         return y
 
 class UNet(nn.Module):
     """
-    3D U-Net implementation.
+    3D U-Net implementation with configurable spatial dropout.
 
     Parameters:
         in_channels: Number of input channels
@@ -354,9 +381,15 @@ class UNet(nn.Module):
         activation: Activation function name. Defaults to 'relu'
         normalization: Normalization type. Defaults to 'batch'
         conv_mode: 'same' or 'valid'. Defaults to 'same'
-        up_mode: 'transposed' or interpolation mode. Defaults to 'transposed'.
+        up_mode: 'transposed' or interpolation mode. Defaults to 'transposed'
+        attention: Whether to use grid attention. Defaults to False
+        dropout_rates_encoder: List of dropout rates for encoder blocks (length must equal n_blocks)
+                              or single float to use same rate for all encoder blocks
+        dropout_rates_decoder: List of dropout rates for decoder blocks (length must equal n_blocks - 1)
+                              or single float to use same rate for all decoder blocks
+    
     Returns:
-        Final output feature map.
+        Dictionary with 'segmentation_logits' key
     """
     def __init__(
         self,
@@ -369,6 +402,8 @@ class UNet(nn.Module):
         conv_mode: str = 'same',
         up_mode: str = 'transposed',
         attention: bool = False,
+        dropout_rates_encoder: float | list = 0.0,
+        dropout_rates_decoder: float | list = 0.0,
     ):
         super().__init__()
 
@@ -382,9 +417,24 @@ class UNet(nn.Module):
         self.up_mode = up_mode
         self.attention = attention
 
+        # Handle dropout rates - convert single float to list
+        if isinstance(dropout_rates_encoder, (int, float)):
+            dropout_rates_encoder = [dropout_rates_encoder] * n_blocks
+        if isinstance(dropout_rates_decoder, (int, float)):
+            dropout_rates_decoder = [dropout_rates_decoder] * (n_blocks - 1)
+        
+        # Validate lengths
+        if len(dropout_rates_encoder) != n_blocks:
+            raise ValueError(
+                f"dropout_rates_encoder must have length {n_blocks}, got {len(dropout_rates_encoder)}"
+            )
+        if len(dropout_rates_decoder) != n_blocks - 1:
+            raise ValueError(
+                f"dropout_rates_decoder must have length {n_blocks - 1}, got {len(dropout_rates_decoder)}"
+            )
+
         self.down_blocks = []
         self.up_blocks = []
-        self.layer_activations = []
 
         # Encoder
         for i in range(self.n_blocks):
@@ -398,7 +448,8 @@ class UNet(nn.Module):
                 pooling=pooling,
                 activation=self.activation,
                 normalization=self.normalization,
-                conv_mode=self.conv_mode
+                conv_mode=self.conv_mode,
+                dropout_rate=dropout_rates_encoder[i]
             )
 
             self.down_blocks.append(down_block)
@@ -415,7 +466,8 @@ class UNet(nn.Module):
                 normalization=self.normalization,
                 conv_mode=self.conv_mode,
                 up_mode=self.up_mode,
-                attention=self.attention
+                attention=self.attention,
+                dropout_rate=dropout_rates_decoder[i]
             )
 
             self.up_blocks.append(up_block)
