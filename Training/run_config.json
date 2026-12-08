@@ -1,5 +1,5 @@
 {
-  "experiment_dir": "results/New_segmentation/augmented_with_k_folds_suv/all_class_segmentation_5_folds_32_filters_4_blocks_no_attention_suv",
+  "experiment_dir": "results/New_segmentation/augmented_with_k_folds_suv_interpolated_masks_regularized/all_class_segmentation_5_folds_64_filters_5_blocks_dropout_0.1",
   "data_dir": "Data/preprocessed_images",
   "data_csv": "Data/data_with_new_lesions.csv",
   "input_shape": [
@@ -12,8 +12,10 @@
   "mixed_precision": true,
   "gradient_accumulation_steps": 2,
   "epochs": 200,
-  "learning_rate": 0.0001,
+  "learning_rate": 0.00001,
   "weight_decay": 0.001,
+  "regularization": "none",
+  "l1_strength": 0.0001,
   "scheduler": {
     "name": "cosine",
     "eta_min": 0.000001
@@ -31,20 +33,24 @@
   "data_augmentation": true,
   "binary_segmentation": false,
   "exclude_low_score_only_patients": true,
+  "divide_class_3": false,
   "use_pet_suv": true,
-  "model_name": "all_class_segmentation_5_folds_32_filters_4_blocks_no_attention_suv",
+  "interpolated_masks": false,
+  "model_name": "all_class_segmentation_5_folds_64_filters_5_blocks_divide_3",
   "model_version": "0.4",
   "split": "train",
   "num_examples": 5,
   "unet": {
     "activation": "relu",
-    "attention": true,
+    "attention": false,
     "conv_mode": "same",
     "in_channels": 2,
-    "n_blocks": 4,
+    "n_blocks": 5,
     "normalization": "group4",
-    "out_channels": 5,
-    "start_filters": 32,
-    "up_mode": "trilinear"
+    "out_channels": 6,
+    "start_filters": 64,
+    "up_mode": "trilinear",
+    "dropout_rates_encoder": [0.1, 0.1, 0.1, 0.1, 0.1],
+    "dropout_rates_decoder": [0.1, 0.1, 0.1, 0.1]
   }
 }
