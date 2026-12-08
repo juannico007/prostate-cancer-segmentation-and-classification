@@ -1,5 +1,5 @@
 {
-  "experiment_dir": "results/New_segmentation/augmented_with_k_folds_suv_interpolated_masks_regularized/all_class_segmentation_5_folds_64_filters_5_blocks_dropout_0.1",
+  "experiment_dir": "results/New_segmentation/augmented_with_k_folds_suv_interpolated_masks_regularized/all_class_segmentation_5_folds_64_filters_5_blocks_dropout_0.05",
   "data_dir": "Data/preprocessed_images",
   "data_csv": "Data/data_with_new_lesions.csv",
   "input_shape": [
@@ -29,14 +29,13 @@
   "loss_weights": {
     "segmentation": 1
   },
-  "grouped_normalization": false,
   "data_augmentation": true,
   "binary_segmentation": false,
   "exclude_low_score_only_patients": true,
   "divide_class_3": false,
   "use_pet_suv": true,
   "interpolated_masks": false,
-  "model_name": "all_class_segmentation_5_folds_64_filters_5_blocks_divide_3",
+  "model_name": "all_class_segmentation_5_folds_64_filters_5_blocks_dropout_0.1",
   "model_version": "0.4",
   "split": "train",
   "num_examples": 5,
@@ -50,7 +49,7 @@
     "out_channels": 6,
     "start_filters": 64,
     "up_mode": "trilinear",
-    "dropout_rates_encoder": [0.1, 0.1, 0.1, 0.1, 0.1],
-    "dropout_rates_decoder": [0.1, 0.1, 0.1, 0.1]
+    "dropout_rates_encoder": [0.05, 0.05, 0.05, 0.05, 0.05],
+    "dropout_rates_decoder": [0.05, 0.05, 0.05, 0.05]
   }
 }

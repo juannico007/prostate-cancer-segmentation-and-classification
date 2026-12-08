@@ -85,7 +85,6 @@ def train_run(
         mixed_precision=hyperparams["mixed_precision"],
         gradient_accumulation_steps=hyperparams["gradient_accumulation_steps"],
         num_workers=hyperparams["num_workers"],
-        grouped_normalization=hyperparams.get("grouped_normalization", True),
         binary_segmentation=hyperparams.get("binary_segmentation", False),
         data_augmentation=hyperparams.get("data_augmentation", True),
         exclude_low_score_only_patients=hyperparams["exclude_low_score_only_patients"],
@@ -103,12 +102,6 @@ def train_run(
         records=records,
         splits=splits,
     )
-
-    normalization_path = run_dir / f"{artifact_id}_normalization.json"
-    with normalization_path.open("w", encoding="utf-8") as handle:
-        json.dump(pipeline.normalization_stats, handle, indent=2, sort_keys=True)
-    print(f"Normalization parameters saved to {normalization_path}")
-
     print(f"\n[5/5] Training model{fold_label}...")
     history = pipeline.train()
 
@@ -130,7 +123,6 @@ def train_run(
             "checkpoint": str(checkpoint_path.relative_to(run_dir)),
             "history": str(history_path.relative_to(run_dir)),
             "hyperparameters": os.path.relpath(hyperparams_path, run_dir),
-            "normalization": normalization_path.name,
             "split_manifests": {
                 name: str(path.relative_to(run_dir))
                 for name, path in split_csv_paths.items()
@@ -200,10 +192,6 @@ def main():
         path = Path(path)
         return (path if path.is_absolute() else REPO_ROOT / path).resolve()
 
-
-    grouped_normalization = hyperparams.get("grouped_normalization", True)
-    if not isinstance(grouped_normalization, bool):
-        raise ValueError("grouped_normalization must be a boolean in the config file.")
     binary_segmentation = hyperparams.get("binary_segmentation", False)
     if not isinstance(binary_segmentation, bool):
         raise ValueError("binary_segmentation must be a boolean in the config file.")

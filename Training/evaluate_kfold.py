@@ -240,7 +240,7 @@ def main():
 
         print(f"\n===== Fold {fold}/{k_folds} =====")
         splits = load_split_records(run_dir, divide_class_3=config.get("divide_class_3", False))
-        model, normalization_stats = load_model(config, checkpoint_path, device)
+        model = load_model(config, checkpoint_path, device)
         for split in args.splits:
             records = select_records(splits, split)
             if not records:
@@ -250,7 +250,7 @@ def main():
             split_output_dir.mkdir(parents=True, exist_ok=True)
             print(f"Evaluating fold {fold} on '{split}' ({len(records)} patients)")
             results = evaluate_records(
-                model, records, config, data_dir, normalization_stats, device,
+                model, records, config, data_dir, device,
                 segmentations_dir=split_output_dir / "predicted_segmentations",
                 num_examples=num_examples if split in example_splits else 0,
                 example_selection=args.example_selection,

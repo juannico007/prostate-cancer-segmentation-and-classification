@@ -203,7 +203,6 @@ def load_config(config_path):
     with config_path.open(encoding="utf-8") as stream:
         config = json.load(stream)
     for key, default in (
-        ("grouped_normalization", True),
         ("binary_segmentation", False),
         ("exclude_low_score_only_patients", True),
         ("interpolated_masks", False),
@@ -248,10 +247,9 @@ def select_records(splits, selected_split):
 
 
 def load_model(config, checkpoint_path, device):
-    """Build the configured UNet and load a checkpoint; returns (model, normalization_stats)."""
+    """Build the configured UNet and load a checkpoint; returns model."""
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
-    grouped_normalization = config.get("grouped_normalization", True)
     unet_kwargs = dict(config["unet"])
     binary_segmentation = config.get("binary_segmentation", False)
     unet_kwargs["out_channels"] = 1 if binary_segmentation else len(get_segmentation_labels(
@@ -263,23 +261,11 @@ def load_model(config, checkpoint_path, device):
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
     if "model_state_dict" in checkpoint:
         state = checkpoint["model_state_dict"]
-        normalization_stats = (
-            checkpoint.get("normalization_stats") if grouped_normalization else None
-        )
-        if grouped_normalization and normalization_stats is None:
-            raise ValueError(
-                f"Checkpoint is missing normalization parameters: {checkpoint_path}"
-            )
     else:
         state = checkpoint
-        normalization_stats = None
-        print(
-            "[Warning] Legacy checkpoint has no normalization parameters; "
-            "evaluating without input normalization."
-        )
     model.load_state_dict(state)
     model.eval()
-    return model, normalization_stats
+    return model
 
 
 def evaluate_records(
@@ -287,7 +273,6 @@ def evaluate_records(
     records,
     config,
     data_dir,
-    normalization_stats,
     device,
     segmentations_dir=None,
     num_examples=0,
@@ -304,17 +289,12 @@ def evaluate_records(
     dataset = ProstateDataset(
         data_dir,
         records,
-        normalization_stats=normalization_stats,
         binary_segmentation=binary_segmentation,
         exclude_low_score_only_patients=config.get("exclude_low_score_only_patients", True),
         use_pet_suv=config.get("use_pet_suv", False),
         interpolated_masks=config.get("interpolated_masks", False),
         divide_class_3=config.get("divide_class_3", False),
     )
-    if normalization_stats is not None:
-        print(f"Using training-set normalization parameters: {normalization_stats}")
-    elif not config.get("grouped_normalization", True):
-        print("Grouped training-set normalization is disabled.")
 
     segmentation_labels = get_segmentation_labels(
         binary_segmentation, config.get("exclude_low_score_only_patients", True),
@@ -509,9 +489,9 @@ def main():
         raise ValueError(f"No records selected for split '{selected_split}'.")
     num_examples = args.num_examples if args.num_examples is not None else int(config.get("num_examples", 4))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model, normalization_stats = load_model(config, checkpoint_path, device)
+    model = load_model(config, checkpoint_path, device)
     results = evaluate_records(
-        model, records, config, data_dir, normalization_stats, device,
+        model, records, config, data_dir, device,
         segmentations_dir=segmentations_dir, num_examples=num_examples,
         example_selection=args.example_selection,
     )

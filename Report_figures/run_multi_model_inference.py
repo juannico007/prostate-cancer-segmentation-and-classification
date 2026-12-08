@@ -328,7 +328,7 @@ def main():
         )
         
         try:
-            model, normalization_stats = load_model(model_config, checkpoint_path, device)
+            model = load_model(model_config, checkpoint_path, device)
         except Exception as e:
             print(f"[skip] Failed to load model: {e}")
             continue
@@ -337,7 +337,6 @@ def main():
         dataset = ProstateDataset(
             data_dir,
             [patient_record],
-            normalization_stats=normalization_stats,
             binary_segmentation=binary_segmentation,
             exclude_low_score_only_patients=exclude_low_score_only_patients,
             use_pet_suv=model_config.get("use_pet_suv", False),

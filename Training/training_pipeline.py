@@ -295,7 +295,6 @@ class ProstateDataset(Dataset):
         self,
         nii_path: Path,
         records: List[Record],
-        normalization_stats: Optional[Dict[str, Dict[str, float]]] = None,
         binary_segmentation: bool = False,
         exclude_low_score_only_patients: bool = False,
         divide_class_3: bool = False,
@@ -317,30 +316,7 @@ class ProstateDataset(Dataset):
         if not isinstance(interpolated_masks, bool):
             raise ValueError("interpolated_masks must be a boolean.")
         self.interpolated_masks = interpolated_masks
-        if normalization_stats is not None:
-            validated_stats = {}
-            for modality in ("mri", "pet"):
-                modality_stats = normalization_stats.get(modality)
-                if not isinstance(modality_stats, dict):
-                    raise ValueError(
-                        f"Normalization parameters are missing for {modality.upper()}."
-                    )
-                try:
-                    mean = float(modality_stats["mean"])
-                    std = float(modality_stats["std"])
-                except (KeyError, TypeError, ValueError) as error:
-                    raise ValueError(
-                        f"Invalid normalization parameters for {modality.upper()}."
-                    ) from error
-                if not np.isfinite(mean) or not np.isfinite(std) or std <= 0:
-                    raise ValueError(
-                        f"Normalization mean/std for {modality.upper()} must be finite "
-                        "and std must be greater than zero."
-                    )
-                validated_stats[modality] = {"mean": mean, "std": std}
-            self.normalization_stats = validated_stats
-        else:
-            self.normalization_stats = None
+        
     def __len__(self):
         return len(self.records)
 
@@ -372,46 +348,6 @@ class ProstateDataset(Dataset):
 
         return pet_image, mri_image
 
-    def compute_normalization_stats(self) -> Dict[str, Dict[str, float]]:
-        """Calculate voxel-weighted population mean and standard deviation per modality."""
-        accumulators = {
-            "mri": {"count": 0, "mean": 0.0, "m2": 0.0},
-            "pet": {"count": 0, "mean": 0.0, "m2": 0.0},
-        }
-        for record in self.records:
-            patient_path = Path(self.nii_path) / str(record.series_id)
-            pet_volume, mri_volume = self._get_volumes(patient_path)
-            for modality, volume in (("mri", mri_volume), ("pet", pet_volume)):
-                values = np.asarray(volume, dtype=np.float64)
-                if values.size == 0 or not np.isfinite(values).all():
-                    raise ValueError(
-                        f"Patient {record.series_id} has empty or non-finite {modality.upper()} data."
-                    )
-
-                batch_count = int(values.size)
-                batch_mean = float(values.mean())
-                batch_m2 = float(values.var() * batch_count)
-                accumulator = accumulators[modality]
-                total_count = accumulator["count"] + batch_count
-                delta = batch_mean - accumulator["mean"]
-                accumulator["m2"] += (
-                    batch_m2
-                    + delta * delta * accumulator["count"] * batch_count / total_count
-                )
-                accumulator["mean"] += delta * batch_count / total_count
-                accumulator["count"] = total_count
-
-        stats = {}
-        for modality, accumulator in accumulators.items():
-            if accumulator["count"] == 0:
-                raise ValueError(f"No training {modality.upper()} voxels were available for normalization.")
-            std = float(np.sqrt(accumulator["m2"] / accumulator["count"]))
-            stats[modality] = {
-                "mean": float(accumulator["mean"]),
-                "std": std if std > 0 else 1.0,
-            }
-        return stats
-
     def _get_lesion_mask(self, patient_path, lesion_id):
         suffix = "_interpolated" if self.interpolated_masks else ""
         pattern = f"*Lesion_{lesion_id}{suffix}.nii.gz"
@@ -438,15 +374,6 @@ class ProstateDataset(Dataset):
         patient_path = Path(self.nii_path) / patient
 
         pet_volume, mri_volume = self._get_volumes(patient_path)
-        if self.normalization_stats is not None:
-            mri_stats = self.normalization_stats["mri"]
-            pet_stats = self.normalization_stats["pet"]
-            mri_volume = (
-                np.asarray(mri_volume, dtype=np.float32) - mri_stats["mean"]
-            ) / mri_stats["std"]
-            pet_volume = (
-                np.asarray(pet_volume, dtype=np.float32) - pet_stats["mean"]
-            ) / pet_stats["std"]
 
         targets = []
         segmentation_target = np.zeros(mri_volume.shape, dtype=np.int64)
@@ -556,7 +483,6 @@ class TrainingPipeline:
         mixed_precision: bool = True,
         gradient_accumulation_steps: int = 1,
         num_workers: int = 2,
-        grouped_normalization: bool = True,
         binary_segmentation: bool = False,
         data_augmentation: bool = True,
         exclude_low_score_only_patients: bool = False,
@@ -618,9 +544,6 @@ class TrainingPipeline:
         self.mixed_precision = mixed_precision
         self.gradient_accumulation_steps = max(1, int(gradient_accumulation_steps))
         self.num_workers = max(0, int(num_workers))
-        if not isinstance(grouped_normalization, bool):
-            raise ValueError("grouped_normalization must be a boolean.")
-        self.grouped_normalization = grouped_normalization
         if not isinstance(binary_segmentation, bool):
             raise ValueError("binary_segmentation must be a boolean.")
         if binary_segmentation and model.out_channels != 1:
@@ -658,7 +581,6 @@ class TrainingPipeline:
             loss_weights=loss_weights,
             binary_segmentation=binary_segmentation,
         )
-        self.normalization_stats: Optional[Dict[str, Dict[str, float]]] = None
 
         self.scheduler_step_mode: Optional[str] = None
         self.scheduler: Optional[optim.lr_scheduler._LRScheduler] = None
@@ -741,11 +663,6 @@ class TrainingPipeline:
             use_pet_suv=self.use_pet_suv,
             interpolated_masks=self.interpolated_masks,
         )
-        if self.grouped_normalization:
-            self.normalization_stats = train_dataset.compute_normalization_stats()
-            train_dataset.normalization_stats = self.normalization_stats
-        else:
-            self.normalization_stats = None
         if (
             not self.binary_segmentation
         ):
@@ -753,7 +670,6 @@ class TrainingPipeline:
         val_dataset = ProstateDataset(
             nii_path=nii_path,
             records=val_records,
-            normalization_stats=self.normalization_stats,
             binary_segmentation=self.binary_segmentation,
             exclude_low_score_only_patients=self.exclude_low_score_only_patients,
             divide_class_3=self.divide_class_3,
@@ -1021,8 +937,7 @@ class TrainingPipeline:
                 Path(self.checkpoint_path).parent.mkdir(parents=True, exist_ok=True)
                 torch.save(
                     {
-                        "model_state_dict": self.model.state_dict(),
-                        "normalization_stats": self.normalization_stats,
+                        "model_state_dict": self.model.state_dict()
                     },
                     self.checkpoint_path,
                 )
