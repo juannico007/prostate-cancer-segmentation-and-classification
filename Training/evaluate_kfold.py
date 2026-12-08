@@ -239,7 +239,7 @@ def main():
         plot_loss_curves(history_path, fold_output_dir / "loss_curves.png")
 
         print(f"\n===== Fold {fold}/{k_folds} =====")
-        splits = load_split_records(run_dir)
+        splits = load_split_records(run_dir, divide_class_3=config.get("divide_class_3", False))
         model, normalization_stats = load_model(config, checkpoint_path, device)
         for split in args.splits:
             records = select_records(splits, split)
