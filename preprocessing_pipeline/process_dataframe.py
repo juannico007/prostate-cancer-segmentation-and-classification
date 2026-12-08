@@ -12,16 +12,20 @@ patient_data = data[["Record ID", "Patient alder ved inklusion", "PSA ved skanni
                     "Tidligere MR" ,"Tidligere MRI fund", "Tidligere patologi fra prostata", "Tidligere patologi svar"]]
 
 lesion_1_data = data[["Record ID", 'PRIMARY score lesion 1', "'Red flags' lesion 1", 'SUVmax lesion 1', 'PIRADS Score læsion 1', 
-                    'Zone læsion 1 (choice=Peripheral zone)', 'Zone læsion 1 (choice=Transitional zone)', 'Side lesion 1']]
+                    'Zone læsion 1 (choice=Peripheral zone)', 'Zone læsion 1 (choice=Transitional zone)', 'Side lesion 1',
+                    "Gleason score lesion 1"]]
  
 lesion_2_data = data[["Record ID", 'PRIMARY score lesion 2', "'Red flags' lesion 2", 'SUVmax lesion 2', 'PIRADS Score læsion 2', 
-                    'Zone læsion 2 (choice=Peripheral zone)', 'Zone læsion 2 (choice=Transitional zone)', 'Side lesion 2']]
+                    'Zone læsion 2 (choice=Peripheral zone)', 'Zone læsion 2 (choice=Transitional zone)', 'Side lesion 2',
+                    "Gleason score lesion 2"]]
 
 lesion_3_data = data[["Record ID", 'PRIMARY score lesion 3', "'Red flags' lesion 3", 'SUVmax lesion 3', 'PIRADS Score læsion 3', 
-                    'Zone læsion 3 (choice=Peripheral zone)', 'Zone læsion 3 (choice=Transitional zone)', 'Side lesion 3']]
+                    'Zone læsion 3 (choice=Peripheral zone)', 'Zone læsion 3 (choice=Transitional zone)', 'Side lesion 3',
+                    "Gleason score lesion 3"]]
 
 lesion_4_data = data[["Record ID", 'PRIMARY score lesion 4', "'Red flags' lesion 4", 'SUVmax lesion 4', 'PIRADS Score læsion 4', 
-                    'Zone læsion 4 (choice=Peripheral zone)', 'Zone læsion 4 (choice=Transitional zone)', 'Side lesion 4']]
+                    'Zone læsion 4 (choice=Peripheral zone)', 'Zone læsion 4 (choice=Transitional zone)', 'Side lesion 4',
+                    "Gleason score lesion 4"]]
 
 
 #Delete all the nans from the lesions data, to leavo only the actual lesions of the patients
@@ -38,7 +42,8 @@ lesion_1_data_mapper = {'PRIMARY score lesion 1': 'PRIMARY',
                         'PIRADS Score læsion 1': 'PIRADS', 
                         'Zone læsion 1 (choice=Peripheral zone)': 'Peripheral', 
                         'Zone læsion 1 (choice=Transitional zone)': 'Transitional', 
-                        'Side lesion 1': 'Side'}
+                        'Side lesion 1': 'Side',
+                        "Gleason score lesion 1" : "Gleason"}
 
 lesion_2_data_mapper = {'PRIMARY score lesion 2': 'PRIMARY',
                         "'Red flags' lesion 2": "Red_flags", 
@@ -46,7 +51,8 @@ lesion_2_data_mapper = {'PRIMARY score lesion 2': 'PRIMARY',
                         'PIRADS Score læsion 2': 'PIRADS', 
                         'Zone læsion 2 (choice=Peripheral zone)': 'Peripheral',
                         'Zone læsion 2 (choice=Transitional zone)': 'Transitional', 
-                        'Side lesion 2': 'Side'}
+                        'Side lesion 2': 'Side',
+                        "Gleason score lesion 2" : "Gleason"}
 
 lesion_3_data_mapper = {'PRIMARY score lesion 3': 'PRIMARY',
                         "'Red flags' lesion 3": "Red_flags", 
@@ -54,7 +60,8 @@ lesion_3_data_mapper = {'PRIMARY score lesion 3': 'PRIMARY',
                         'PIRADS Score læsion 3': 'PIRADS',
                         'Zone læsion 3 (choice=Peripheral zone)': 'Peripheral',
                         'Zone læsion 3 (choice=Transitional zone)': 'Transitional',
-                        'Side lesion 3': 'Side'}
+                        'Side lesion 3': 'Side',
+                        "Gleason score lesion 3" : "Gleason"}
 
 lesion_4_data_mapper = {'PRIMARY score lesion 4': 'PRIMARY',
                         "'Red flags' lesion 4": "Red_flags", 
@@ -62,7 +69,8 @@ lesion_4_data_mapper = {'PRIMARY score lesion 4': 'PRIMARY',
                         'PIRADS Score læsion 4': 'PIRADS', 
                         'Zone læsion 4 (choice=Peripheral zone)': 'Peripheral',
                         'Zone læsion 4 (choice=Transitional zone)': 'Transitional', 
-                        'Side lesion 4': 'Side'}
+                        'Side lesion 4': 'Side',
+                        "Gleason score lesion 4" : "Gleason"}
 
 lesion_1_data.rename(columns = lesion_1_data_mapper, inplace = True)
 lesion_2_data.rename(columns = lesion_2_data_mapper, inplace = True)
@@ -105,6 +113,9 @@ final_data["Transitional"] = final_data["Transitional"].map({"Checked": 1, "Unch
 final_data["Side"] = final_data["Side"].map({"højre": 0, "venstre": 1, "midt": 2, "begge": 3})
 final_data['Earlier_MRI_finding_PIRADS'] = final_data['Earlier_MRI_finding_PIRADS'].map(lambda x: x.lstrip('PIRADS '))
 final_data['PRIMARY'] = final_data['PRIMARY'].map(lambda x: x.lstrip('PRIMARY '))
+
+final_data['Gleason'] = final_data['Gleason'].fillna("Benign")
+final_data['Gleason'] = final_data['Gleason'].map(lambda x: 0 if x == "Benign" else 1)
 
 print(final_data.head())
 final_data.to_csv("Data/data.csv", index = False)

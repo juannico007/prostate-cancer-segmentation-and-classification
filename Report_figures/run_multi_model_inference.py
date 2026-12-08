@@ -46,32 +46,37 @@ SEGMENTATION_LABELS = ("background", "score_1", "score_2", "score_3", "score_4",
 BINARY_SEGMENTATION_LABELS = ("background", "lesion")
 
 
-def find_patient_record(split_file: Path, patient_id: int) -> Optional[Record]:
+def find_patient_record(split_file: Path, patient_id: int, divide_class_3: bool = False) -> Optional[Record]:
     """Return the patient's record (with lesion labels) from a split CSV, if present."""
     if not split_file.is_file():
         return None
     return next(
-        (record for record in load_records(split_file) if record.series_id == patient_id),
+        (record for record in load_records(split_file, divide_class_3=divide_class_3)
+         if record.series_id == patient_id),
         None,
     )
 
 
 def find_validation_fold(
-    model_dir: Path, patient_id: int, k_folds: int
+    model_dir: Path, patient_id: int, k_folds: int, divide_class_3: bool = False
 ) -> Tuple[Optional[int], Optional[Record]]:
     """Find the 1-based fold whose validation split contains patient_id, and its record."""
     for fold_num in range(1, k_folds + 1):
         split_file = model_dir / f"fold_{fold_num}" / "splits" / "validation_split.csv"
-        record = find_patient_record(split_file, patient_id)
+        record = find_patient_record(split_file, patient_id, divide_class_3)
         if record is not None:
             return fold_num, record
     return None, None
 
 
-def target_file_name(binary_segmentation: bool, exclude_low_score_only_patients: bool) -> str:
+def target_file_name(
+    binary_segmentation: bool, exclude_low_score_only_patients: bool, divide_class_3: bool = False
+) -> str:
     """Target name per label encoding, so models with different encodings don't overwrite it."""
     if binary_segmentation:
         return "target_binary.nii.gz"
+    if divide_class_3:
+        return "target_split_score_3_excluded.nii.gz" if exclude_low_score_only_patients else "target_split_score_3.nii.gz"
     if not exclude_low_score_only_patients:
         return "target_scores_1_to_5.nii.gz"
     return "target.nii.gz"
@@ -285,11 +290,14 @@ def main():
         
         # Determine which fold to use (if k-fold model) and the patient's lesion record
         k_folds = config_k_folds(model_config)
+        divide_class_3 = model_config.get("divide_class_3", False)
         validation_fold = None
         
         try:
             if k_folds is not None:
-                validation_fold, patient_record = find_validation_fold(model_path, patient_id, k_folds)
+                validation_fold, patient_record = find_validation_fold(
+                    model_path, patient_id, k_folds, divide_class_3
+                )
                 if validation_fold is None:
                     print(f"[skip] Patient {patient_id} not found in validation split of any fold")
                     continue
@@ -299,7 +307,9 @@ def main():
                 patient_record = next(
                     (
                         record for split in ("validation", "test", "train")
-                        if (record := find_patient_record(split_dir / f"{split}_split.csv", patient_id))
+                        if (record := find_patient_record(
+                            split_dir / f"{split}_split.csv", patient_id, divide_class_3
+                        ))
                     ),
                     None,
                 )
@@ -314,7 +324,7 @@ def main():
         binary_segmentation = model_config.get("binary_segmentation", False)
         exclude_low_score_only_patients = model_config.get("exclude_low_score_only_patients", True)
         segmentation_labels = get_segmentation_labels(
-            binary_segmentation, exclude_low_score_only_patients
+            binary_segmentation, exclude_low_score_only_patients, divide_class_3
         )
         
         try:
@@ -332,6 +342,7 @@ def main():
             exclude_low_score_only_patients=exclude_low_score_only_patients,
             use_pet_suv=model_config.get("use_pet_suv", False),
             interpolated_masks=model_config.get("interpolated_masks", False),
+            divide_class_3=divide_class_3,
         )
         
         if not dataset.has_required_volumes(patient_record):
@@ -362,7 +373,9 @@ def main():
                 binary_segmentation,
                 segmentation_labels,
             )
-            target_name = target_file_name(binary_segmentation, exclude_low_score_only_patients)
+            target_name = target_file_name(
+                binary_segmentation, exclude_low_score_only_patients, divide_class_3
+            )
             if target_name not in saved_targets:
                 if not target_valid:
                     print(f"[warning] Patient {patient_id}: no lesion masks found; target is empty")

@@ -207,6 +207,7 @@ def load_config(config_path):
         ("binary_segmentation", False),
         ("exclude_low_score_only_patients", True),
         ("interpolated_masks", False),
+        ("divide_class_3", False),
     ):
         if not isinstance(config.get(key, default), bool):
             raise ValueError(f"{key} must be a boolean in the config file.")
@@ -218,7 +219,7 @@ def config_k_folds(config):
     return k_folds if isinstance(k_folds, int) and not isinstance(k_folds, bool) and k_folds > 1 else None
 
 
-def load_split_records(run_dir):
+def load_split_records(run_dir, divide_class_3=False):
     split_dir = run_dir / "splits"
     split_paths = {
         "train": split_dir / "train_split.csv",
@@ -231,7 +232,10 @@ def load_split_records(run_dir):
             "Training split manifests not found; run training with this config first: "
             + ", ".join(str(path) for path in missing_splits)
         )
-    return {name: load_records(path) for name, path in split_paths.items()}
+    return {
+        name: load_records(path, divide_class_3=divide_class_3)
+        for name, path in split_paths.items()
+    }
 
 
 def select_records(splits, selected_split):
@@ -249,10 +253,12 @@ def load_model(config, checkpoint_path, device):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
     grouped_normalization = config.get("grouped_normalization", True)
     unet_kwargs = dict(config["unet"])
-    if config.get("binary_segmentation", False):
-        unet_kwargs["out_channels"] = 1
-    elif config.get("exclude_low_score_only_patients", True):
-        unet_kwargs["out_channels"] = 5
+    binary_segmentation = config.get("binary_segmentation", False)
+    unet_kwargs["out_channels"] = 1 if binary_segmentation else len(get_segmentation_labels(
+        binary_segmentation,
+        config.get("exclude_low_score_only_patients", True),
+        config.get("divide_class_3", False),
+    ))
     model = UNet(**unet_kwargs).to(device)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
     if "model_state_dict" in checkpoint:
@@ -303,6 +309,7 @@ def evaluate_records(
         exclude_low_score_only_patients=config.get("exclude_low_score_only_patients", True),
         use_pet_suv=config.get("use_pet_suv", False),
         interpolated_masks=config.get("interpolated_masks", False),
+        divide_class_3=config.get("divide_class_3", False),
     )
     if normalization_stats is not None:
         print(f"Using training-set normalization parameters: {normalization_stats}")
@@ -310,7 +317,8 @@ def evaluate_records(
         print("Grouped training-set normalization is disabled.")
 
     segmentation_labels = get_segmentation_labels(
-        binary_segmentation, config.get("exclude_low_score_only_patients", True)
+        binary_segmentation, config.get("exclude_low_score_only_patients", True),
+        config.get("divide_class_3", False),
     )
     expected_output_channels = 1 if binary_segmentation else len(segmentation_labels)
     if model.out_channels != expected_output_channels:
@@ -495,7 +503,7 @@ def main():
     plot_loss_curves(history_path, loss_plot_path)
 
     split_dir = run_dir / "splits"
-    splits = load_split_records(run_dir)
+    splits = load_split_records(run_dir, divide_class_3=config.get("divide_class_3", False))
     records = select_records(splits, selected_split)
     if not records:
         raise ValueError(f"No records selected for split '{selected_split}'.")
