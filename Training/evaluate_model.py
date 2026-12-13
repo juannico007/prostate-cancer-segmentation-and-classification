@@ -1,6 +1,7 @@
 import argparse
 import json
 import pickle
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -17,6 +18,13 @@ from training_pipeline import (
     load_records,
     segmentation_labels as get_segmentation_labels,
 )
+
+# Import lesion-level evaluation
+sys.path.insert(0, str(Path(__file__).parent.parent / "Report_figures"))
+try:
+    from evaluate_lesion_level_simple import evaluate_lesion_level_case
+except ImportError:
+    evaluate_lesion_level_case = None
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -278,6 +286,7 @@ def evaluate_records(
     num_examples=0,
     example_selection="spread",
     per_class_probability_maps=False,
+    lesion_level_evaluation=False,
 ):
     """Run inference on records, accumulate voxel confusion and per-patient Dice, and export examples.
 
@@ -318,6 +327,7 @@ def evaluate_records(
     segmentation_patients = 0
     skipped_patients = 0
     evaluated_indices = {}
+    lesion_level_case_results = []  # For lesion-level evaluation
 
     def predict(sample, return_class_probabilities=False):
         batch = collate_fn([sample])
@@ -376,6 +386,22 @@ def evaluate_records(
             per_patient_dice[patient] = patient_metrics["mean_foreground_dice"]
             per_patient_binary_dice[patient] = patient_metrics["foreground_dice"]
             segmentation_patients += 1
+            
+            # Lesion-level evaluation (if requested and function available)
+            if lesion_level_evaluation and evaluate_lesion_level_case is not None:
+                try:
+                    # Get probability maps
+                    _, _, probabilities = predict(sample, return_class_probabilities=True)
+                    
+                    # Evaluate lesion-level classification
+                    lesion_result = evaluate_lesion_level_case(
+                        target, probabilities, 
+                        min_size=config.get("min_lesion_size", 100)
+                    )
+                    if lesion_result:
+                        lesion_level_case_results.append(lesion_result)
+                except Exception as e:
+                    print(f"[warning] lesion-level evaluation failed for patient {patient}: {e}")
         else:
             print(f"[info] patient {record.series_id}: no valid lesion masks; excluded from segmentation metrics")
 
@@ -427,6 +453,14 @@ def evaluate_records(
                 }, stream, indent=2)
 
     patient_dice_values = [value for value in per_patient_dice.values() if value is not None]
+    # Aggregate lesion-level results if collected
+    lesion_results = {}
+    if lesion_level_case_results and evaluate_lesion_level_case is not None:
+        from evaluate_lesion_level_simple import aggregate_lesion_confusion_matrices
+        lesion_results = aggregate_lesion_confusion_matrices(
+            lesion_level_case_results, segmentation_classes
+        )
+
     return {
         "evaluated_patients": evaluated_patients,
         "interpolated_masks": dataset.interpolated_masks,
@@ -441,6 +475,7 @@ def evaluate_records(
                 float(np.mean(patient_dice_values)) if patient_dice_values else None
             ),
         },
+        "lesion_level": lesion_results,
         "exported_examples": exported_examples,
     }
 

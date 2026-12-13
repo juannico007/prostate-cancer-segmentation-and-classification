@@ -1,11 +1,14 @@
 import argparse
 import json
 import pickle
+import sys
+from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import SimpleITK as sitk
 import torch
 
 from evaluate_model import (
@@ -57,10 +60,16 @@ def parse_args():
         choices=("val", "test", "train"),
         help="Splits for which examples are exported (default: all evaluated splits).",
     )
+    parser.add_argument(
+        "--lesion-level",
+        action="store_true",
+        help="Compute lesion-level classification evaluation in addition to voxel-level.",
+    )
     return parser.parse_args()
 
 
 def mean_std(values):
+    """Calculate mean and standard deviation for a list of values."""
     values = [value for value in values if value is not None]
     if not values:
         return None
@@ -255,6 +264,7 @@ def main():
                 num_examples=num_examples if split in example_splits else 0,
                 example_selection=args.example_selection,
                 per_class_probability_maps=True,
+                lesion_level_evaluation=args.lesion_level,
             )
             metrics = {
                 "checkpoint": str(checkpoint_path),
@@ -272,7 +282,44 @@ def main():
                 results["segmentation"]["class_labels"],
                 "segmentation class",
             )
+            
+            # Lesion-level evaluation (if requested and computed)
+            if args.lesion_level and results.get("lesion_level"):
+                print(f"[lesion-level] Saving lesion-level metrics for fold {fold} {split}...")
+                lesion_output_base = Path(config.get("lesion_output_dir", "Report_figures/Regularization"))
+                lesion_output_base = resolve_path(lesion_output_base)
+                lesion_output_base.mkdir(parents=True, exist_ok=True)
+                
+                fold_lesion_dir = lesion_output_base / f"fold_{fold}"
+                fold_lesion_dir.mkdir(parents=True, exist_ok=True)
+                split_lesion_dir = fold_lesion_dir / split
+                split_lesion_dir.mkdir(parents=True, exist_ok=True)
+                
+                lesion_metrics = results["lesion_level"]
+                class_labels = results["segmentation"]["class_labels"]
+                
+                # Save JSON
+                metrics_path = split_lesion_dir / "lesion_level_metrics.json"
+                with metrics_path.open("w") as f:
+                    json.dump({
+                        "fold": fold,
+                        "split": split,
+                        **lesion_metrics
+                    }, f, indent=2)
+                
+                # Plot confusion matrix
+                plot_confusion_matrix(
+                    np.array(lesion_metrics["pooled_confusion_matrix"]),
+                    split_lesion_dir / "lesion_confusion_matrix.png",
+                    f"Fold {fold} {split} lesion-level classification",
+                    class_labels,
+                    "lesion class",
+                )
+                print(f"[lesion-level] Saved metrics and plots for fold {fold} {split}")
+            
             fold_metrics[split][str(fold)] = metrics
+
+
         del model
         if device.type == "cuda":
             torch.cuda.empty_cache()
