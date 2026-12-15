@@ -287,6 +287,7 @@ def evaluate_records(
     example_selection="spread",
     per_class_probability_maps=False,
     lesion_level_evaluation=False,
+    postprocessing_method="max_mean_probability",
 ):
     """Run inference on records, accumulate voxel confusion and per-patient Dice, and export examples.
 
@@ -396,7 +397,8 @@ def evaluate_records(
                     # Evaluate lesion-level classification
                     lesion_result = evaluate_lesion_level_case(
                         target, probabilities, 
-                        min_size=config.get("min_lesion_size", 100)
+                        min_size=config.get("min_lesion_size", 100),
+                        method=postprocessing_method
                     )
                     if lesion_result:
                         lesion_level_case_results.append(lesion_result)

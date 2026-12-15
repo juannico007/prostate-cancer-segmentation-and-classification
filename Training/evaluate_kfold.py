@@ -65,6 +65,12 @@ def parse_args():
         action="store_true",
         help="Compute lesion-level classification evaluation in addition to voxel-level.",
     )
+    parser.add_argument(
+        "--postprocessing-method",
+        choices=["max_mean_probability", "majority_voting", "mean_voting", "center_weighted_probability"],
+        default="max_mean_probability",
+        help="Postprocessing method for lesion-level classification (default: max_mean_probability).",
+    )
     return parser.parse_args()
 
 
@@ -265,6 +271,7 @@ def main():
                 example_selection=args.example_selection,
                 per_class_probability_maps=True,
                 lesion_level_evaluation=args.lesion_level,
+                postprocessing_method=args.postprocessing_method,
             )
             metrics = {
                 "checkpoint": str(checkpoint_path),
@@ -298,24 +305,25 @@ def main():
                 lesion_metrics = results["lesion_level"]
                 class_labels = results["segmentation"]["class_labels"]
                 
-                # Save JSON
-                metrics_path = split_lesion_dir / "lesion_level_metrics.json"
+                # Save JSON with method name in filename
+                method_name = args.postprocessing_method
+                metrics_path = split_lesion_dir / f"lesion_level_metrics_{method_name}.json"
                 with metrics_path.open("w") as f:
                     json.dump({
                         "fold": fold,
                         "split": split,
+                        "postprocessing_method": method_name,
                         **lesion_metrics
                     }, f, indent=2)
                 
-                # Plot confusion matrix
+                # Plot confusion matrix with method name
                 plot_confusion_matrix(
                     np.array(lesion_metrics["pooled_confusion_matrix"]),
-                    split_lesion_dir / "lesion_confusion_matrix.png",
-                    f"Fold {fold} {split} lesion-level classification",
+                    split_lesion_dir / f"lesion_confusion_matrix_{method_name}.png",
+                    f"Fold {fold} {split} lesion-level classification ({method_name})",
                     class_labels,
                     "lesion class",
                 )
-                print(f"[lesion-level] Saved metrics and plots for fold {fold} {split}")
             
             fold_metrics[split][str(fold)] = metrics
 
