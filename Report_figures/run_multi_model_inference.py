@@ -5,6 +5,9 @@ saving both predictions and probability maps as nifti files.
 
 For k-fold models, the script uses the fold where the patient appears in the validation split.
 
+The script also performs postprocessing using center_weighted_probability and majority_voting
+aggregation methods to ensure voxels of the same lesion have the same class.
+
 Example:
     python Report_figures/run_multi_model_inference.py 1 \\
         all_class_segmentation_5_folds_64_filters_5_blocks \\
@@ -21,6 +24,7 @@ import sys
 import numpy as np
 import itk
 import torch
+from scipy import ndimage
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "Training"))
@@ -44,6 +48,90 @@ from evaluate_model import (
 
 SEGMENTATION_LABELS = ("background", "score_1", "score_2", "score_3", "score_4", "score_5")
 BINARY_SEGMENTATION_LABELS = ("background", "lesion")
+
+
+def get_lesion_ids(prediction: np.ndarray) -> np.ndarray:
+    """Extract connected components (lesion IDs) from prediction.
+    
+    Background (class 0) voxels are excluded; each connected component
+    of non-background voxels receives a unique lesion ID.
+    """
+    lesion_mask = prediction > 0
+    lesion_ids, num_lesions = ndimage.label(lesion_mask)
+    return lesion_ids
+
+
+def majority_voting(lesion_ids: np.ndarray, probability_array: np.ndarray) -> Tuple[np.ndarray, Dict]:
+    """Apply majority voting aggregation to ensure lesion voxel homogeneity.
+    
+    For each lesion, the class most voted among its voxels is assigned to all voxels.
+    
+    Returns (postprocessed_prediction, lesion_classifications).
+    """
+    voxel_predictions = np.argmax(probability_array, axis=0)
+    lesion_classifications = {}
+    final_prediction = np.zeros_like(lesion_ids)
+    num_lesions = lesion_ids.max()
+
+    for lesion_id in range(1, num_lesions + 1):
+        lesion_mask = lesion_ids == lesion_id
+        predicted_voxels = voxel_predictions[lesion_mask]
+
+        class_counts = np.bincount(
+            predicted_voxels,
+            minlength=probability_array.shape[0]
+        )
+
+        predicted_class = np.argmax(class_counts)
+        lesion_classifications[int(lesion_id)] = {
+            "class": int(predicted_class),
+            "class_counts": class_counts.tolist()
+        }
+
+        final_prediction[lesion_mask] = predicted_class
+
+    return final_prediction, lesion_classifications
+
+
+def center_weighted_probability(lesion_ids: np.ndarray, probability_array: np.ndarray) -> Tuple[np.ndarray, Dict]:
+    """Apply center-weighted probability aggregation to ensure lesion voxel homogeneity.
+    
+    Voxels near the lesion center receive higher weights than boundary voxels.
+    For each lesion, the class with highest weighted average probability is assigned
+    to all voxels.
+    
+    Returns (postprocessed_prediction, lesion_classifications).
+    """
+    lesion_classifications = {}
+    final_prediction = np.zeros_like(lesion_ids)
+    num_lesions = lesion_ids.max()
+
+    for lesion_id in range(1, num_lesions + 1):
+        lesion_mask = lesion_ids == lesion_id
+
+        distance_map = ndimage.distance_transform_edt(lesion_mask)
+        distances = distance_map[lesion_mask]
+
+        weights = distances / distances.max() if distances.max() > 0 else np.ones_like(distances)
+
+        lesion_probs = probability_array[:, lesion_mask]
+
+        weighted_probs = np.average(
+            lesion_probs,
+            axis=1,
+            weights=weights
+        )
+
+        predicted_class = np.argmax(weighted_probs)
+
+        lesion_classifications[int(lesion_id)] = {
+            "class": int(predicted_class),
+            "probabilities": weighted_probs.tolist()
+        }
+
+        final_prediction[lesion_mask] = predicted_class
+
+    return final_prediction, lesion_classifications
 
 
 def find_patient_record(split_file: Path, patient_id: int, divide_class_3: bool = False) -> Optional[Record]:
@@ -217,6 +305,38 @@ def save_nifti_files(
     pred_path = output_dir / f"{model_name}_prediction.nii.gz"
     itk.imwrite(pred_image, str(pred_path), compression=True)
     print(f"Saved: {pred_path}")
+
+
+def save_postprocessed_prediction(
+    output_dir: Path,
+    patient_path: Path,
+    postprocessed_prediction: np.ndarray,
+    model_name: str,
+    method_name: str,
+) -> None:
+    """Save postprocessed prediction as nifti file."""
+    mri_paths = list(patient_path.rglob("*MRI_T2.nii.gz"))
+    if len(mri_paths) != 1:
+        raise ValueError(
+            f"Expected exactly one MRI_T2 for patient {patient_path}; "
+            f"found {len(mri_paths)}."
+        )
+    
+    reference_image = itk.imread(str(mri_paths[0]))
+    expected_shape = tuple(reversed(tuple(itk.size(reference_image))))
+    
+    if postprocessed_prediction.shape != expected_shape:
+        raise ValueError(
+            f"Postprocessed prediction shape {postprocessed_prediction.shape} "
+            f"does not match MRI shape {expected_shape}."
+        )
+    
+    pred_image = itk.image_from_array(np.ascontiguousarray(postprocessed_prediction.astype(np.uint8)))
+    pred_image.CopyInformation(reference_image)
+    pred_path = output_dir / f"{model_name}_prediction_{method_name}.nii.gz"
+    itk.imwrite(pred_image, str(pred_path), compression=True)
+    print(f"Saved: {pred_path}")
+
  
 def main():
     parser = argparse.ArgumentParser(
@@ -240,7 +360,7 @@ def main():
     )
     parser.add_argument(
         "--base-results-dir", type=Path,
-        default=PROJECT_ROOT / "results" / "New_segmentation" / "augmented_with_k_folds",
+        default=PROJECT_ROOT / "results" / "New_segmentation" / "augmented_with_k_folds_suv_interpolated_masks_regularized",
         help="Base results directory for models",
     )
     args = parser.parse_args()
@@ -372,6 +492,46 @@ def main():
                 binary_segmentation,
                 segmentation_labels,
             )
+            
+            # Apply postprocessing with both aggregation methods
+            if not binary_segmentation:
+                print(f"  Applying postprocessing methods...")
+                
+                # Get lesion IDs (connected components)
+                lesion_ids = get_lesion_ids(prediction)
+                num_lesions = lesion_ids.max()
+                
+                if num_lesions > 0:
+                    # Apply majority voting
+                    try:
+                        postprocessed_mv, mv_classifications = majority_voting(lesion_ids, probability_map)
+                        save_postprocessed_prediction(
+                            output_dir,
+                            patient_dir,
+                            postprocessed_mv,
+                            model_dir_name,
+                            "majority_voting",
+                        )
+                        print(f"  Majority voting: {num_lesions} lesions processed")
+                    except Exception as e:
+                        print(f"  [warning] Majority voting failed: {e}")
+                    
+                    # Apply center-weighted probability
+                    try:
+                        postprocessed_cwp, cwp_classifications = center_weighted_probability(lesion_ids, probability_map)
+                        save_postprocessed_prediction(
+                            output_dir,
+                            patient_dir,
+                            postprocessed_cwp,
+                            model_dir_name,
+                            "center_weighted_probability",
+                        )
+                        print(f"  Center-weighted probability: {num_lesions} lesions processed")
+                    except Exception as e:
+                        print(f"  [warning] Center-weighted probability failed: {e}")
+                else:
+                    print(f"  No lesions found in prediction (all background)")
+            
             target_name = target_file_name(
                 binary_segmentation, exclude_low_score_only_patients, divide_class_3
             )
